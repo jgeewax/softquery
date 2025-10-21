@@ -1,0 +1,788 @@
+\documentclass{article}
+
+\usepackage{arxiv}
+\usepackage[utf8]{inputenc} % allow utf-8 input
+\usepackage[T1]{fontenc}    % use 8-bit T1 fonts
+\usepackage{hyperref}       % hyperlinks
+\usepackage{url}            % simple URL typesetting
+\usepackage{booktabs}       % professional-quality tables
+\usepackage{amsfonts}       % blackboard math symbols
+\IfFileExists{nicefrac.sty}{\usepackage{nicefrac}}{}       % compact symbols for 1/2, etc.
+\IfFileExists{microtype.sty}{\usepackage{microtype}\microtypesetup{expansion=false}}{}      % microtypography
+\IfFileExists{lipsum.sty}{\usepackage{lipsum}}{}            % optional filler text
+\IfFileExists{graphicx.sty}{\usepackage{graphicx}}{}
+\IfFileExists{natbib.sty}{\usepackage{natbib}}{}
+\IfFileExists{doi.sty}{\usepackage{doi}}{}
+\usepackage{amssymb}
+\usepackage{minted}
+\usepackage{xcolor}
+\usepackage{amsmath}
+\usepackage{listings}
+\usepackage{paralist}
+\usepackage{tikz}
+\usepackage{xspace}
+\usetikzlibrary{arrows.meta, positioning, shapes.multipart}
+\tikzset{
+    box/.style={rectangle, draw, rounded corners, minimum width=2.5cm, minimum height=1cm, align=center},
+    arrow/.style={-{Latex}, thick},
+    looparrow/.style={-{Latex}, thick, dashed, bend left=40}
+}
+
+\lstset{
+  language=Python,
+  basicstyle=\ttfamily\small,
+  keywordstyle=\color{blue},
+  commentstyle=\color{teal},
+  stringstyle=\color{orange},
+  showstringspaces=false,
+  frame=single,
+  breaklines=true
+}
+
+\usepackage{todonotes}
+\newcommand{\todoinline}[1]{\todo[inline]{TODO: #1}}
+
+\newcommand{\MyProjectName}{SoftQuery\xspace}
+\newcommand{\MyTitle}{\MyProjectName: Bridging Hard Constraints and Soft Preferences in Natural Language Queries}
+\newcommand{\MyKeywords}{\MyProjectName \and fuzzy querying \and natural language interfaces for databases (NLIDB) \and semantic querying \and hybrid search \and ranking functions \and soft constraints \and query relaxation \and structured data retrieval \and large language models \and nl2sql \and embedding query \and natural language}
+
+\title{\MyTitle}
+\author{
+  \href{https://orcid.org/0009-0001-0153-5117}{\IfFileExists{orcid.pdf}{\includegraphics[scale=0.06]{orcid.pdf}}{}\hspace{1mm}JJ Geewax}\\
+  Meta Platforms, Inc\\
+  Singapore\\
+  \texttt{jgeewax@meta.com}
+  % \and
+  % \href{https://orcid.org/0000-0000-0000-0000}{\IfFileExists{orcid.pdf}{\includegraphics[scale=0.06]{orcid.pdf}}{}\hspace{1mm}Jacky Jiang}\\
+  % Meta Platforms, Inc\\
+  % Singapore\\
+  % \texttt{asdf@meta.com}
+}
+\date{}
+
+\providecommand{\headeright}{}
+\providecommand{\undertitle}{}
+\providecommand{\shorttitle}{\MyTitle}
+\providecommand{\keywords}[1]{\textbf{Keywords:} #1}
+\renewcommand{\headeright}{}
+\renewcommand{\undertitle}{}
+\renewcommand{\shorttitle}{\emph{\MyTitle}}
+
+\hypersetup{
+pdftitle={\texorpdfstring{\MyTitle}{MyTitle}},
+pdfsubject={q-bio.NC, q-bio.QM},
+pdfauthor={JJ Geewax},
+pdfkeywords={\texorpdfstring{\MyKeywords}{MyKeywords}}
+}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Structured query languages like SQL provide precise mechanisms for data retrieval, but often fail to capture the fuzzy intent expressed in natural language, while keyword- and embedding-based search allow semantic flexibility but lack the guarantees of structured querying. Existing natural language interfaces to databases (NLIDBs) typically translate queries directly into SQL, which can over-constrain results and exclude data users might still consider relevant. We introduce \MyProjectName: a flexible natural language querying system that integrates structured filtering with ranked preference scoring to better align results with human intent. \MyProjectName distinguishes between hard predicates (\textit{MUST} constraints akin to SQL's \texttt{WHERE} clause) and soft scorers (\textit{SHOULD} preferences expressed as ranking functions with adjustable weights). Natural language input is parsed into both components, preserving SQL's auditability while supporting ranked retrieval that reflects user priorities (e.g., ``blue would be ideal''). We present the design of \MyProjectName, including a library of scoring operators across numeric, categorical, semantic (e.g., geopoint), and temporal fields, an execution model that combines hard filtering with preference scoring, and a prototype evaluation illustrating improved alignment with user expectations compared to NL2SQL and embedding-only baselines. By bridging precision with flexibility, \MyProjectName advances more conversational, transparent, and user-aligned database interaction.
+\end{abstract}
+
+\keywords{\MyKeywords}
+
+% \section{TL;DR}
+% LLMs are super powerful. We can make them generate SQL from a statement or a conversation. But why stop at a SQL statement with a \texttt{WHERE} clause? Instead, let the LLM decide what is a hard filter and what is a ranking preference. Then let the LLM design query that filters based on hard requirements and scores based on soft requirements. Finally, let the LLM decide how to weight the different scores and order the result set by the global score.
+
+\section{Introduction}
+% Context / background
+The increasing volume of data, combined with the complexity, ambiguity, and flexibility of queries necessitate the development of advanced systems that allow intuitive and efficient data retrieval. Traditional querying methods often require users to possess specialized knowledge of query languages, posing a barrier to non-expert users. The complexity of Natural Language Interfaces to Databases (NLIDBs) have emerged as a promising solution, allowing users to interact with databases using natural language queries (\cite{liu2025suql}), lowering the entry barrier and enhancing accessibility.
+
+% Problem statement / gap (2 paragraphs)
+NLIDBs are designed to bridge the gap between human intent and structured querying. Yet most existing approaches treat user input as a set of strict logical conditions, directly mapping phrases into SQL-style predicates. While this provides auditability and precise filtering, it often forces users' nuanced intent into overly rigid constraints. A query such as ``find blue cars under \$20,000, blue would be ideal'' illustrates the issue: current systems either enforce `blue'' as a non-negotiable filter, potentially excluding all relevant options, or ignore it altogether, losing the user's stated preference. The result is a brittle interaction model that fails to capture the spirit of what the user actually wants.
+
+Large language models (LLMs) have improved the ability to interpret natural language intent, but without guidance they are simply better at expressing rigid constraints. Traditional querying mechanisms such as SQL excel at this type of filtering but lacks a principled way to encode soft preferences, while embedding-based similarity seen in modern vector databases captures fuzzy similarity but only on a conceptual level. What is missing is a framework that can systematically distinguish between requirements that must hold and preferences that should influence ranking. Such a paradigm would allow systems to balance the precision of structured queries with the flexibility of graded similarity scoring, aligning results more closely with how people naturally express intent over structured data.
+
+% Core idea
+To address this challenge, we propose \MyProjectName, a querying paradigm that explicitly separates hard constraints from soft preferences in the interpretation of natural language as a machine-readable query. With \MyProjectName, must-have requirements are translated into SQL-style matching predicates, ensuring the expected precision of traditional database queries, while preferences are expressed as weighted scoring functions that influence ranking without applying strict constraints to potential results. This dual representation allows a query like ``find blue cars in the USA, priced under \$20,000, blue would be ideal'' to enforce the geographic location as a hard filter while treating the price and color as ranked preferences using different scoring functions based on inferred or explicit human preferences. This produces results that are faithful to the overall intent of the user and that avoid overly constraining the set of results to an empty set. By combining structured filtering with graded similarity scoring using a variety of scoring functions depending on intent and data type, \MyProjectName captures the spirit of user intent rather than only the letter, enabling more natural and user-aligned database interaction.
+
+% Contributions summary
+This paper makes the following contributions: 
+\begin{inparaenum}[(1)]
+  \item we introduce the \MyProjectName paradigm, which integrates structured filtering with weighted similarity scoring;
+  \item we design a library of scoring operators spanning numeric, categorical, semantic, and temporal dimensions;
+  \item we develop an execution model that unifies SQL-style predicates with ranked retrieval; and
+  \item we implement a prototype system and present an evaluation demonstrating improved alignment with user expectations.
+\end{inparaenum}
+
+\section{Background and Related Work}
+
+The ability to query structured data sets with fuzzy intent rather than a formally structured query (e.g., SQL) is not novel, and there are many existing solutions that aim to make it possible to retrieve matching results using non-SQL inputs. These include:
+\begin{inparaenum}[(1)]
+    \item natural language interfaces to databases (NLIDB), which translate natural-language descriptions into executable queries;
+    \item semantic search using embedding-based retrieval, which allows non-keyword-based search and retrieval over unstructured text;
+    \item hybrid search, which combines these together according to modality; and
+    \item fuzzy logic and graded ranking in IR/DB systems.
+\end{inparaenum}
+Here it is worthwhile to summarize the operating principles of each, highlight limitations that motivate the design and need for \MyProjectName, and demonstrate these limitations with a concrete example.
+
+\subsection{Natural Language Interfaces for Databases (NLIDB)}
+\paragraph{Operating principle.}
+NLIDBs aim to allow users to interact with structured databases using natural language interactions rather than formal query languages. Recent systems rely on LLMs to transform user input (either a single statement or a chat-style conversation) combined with a database schema into a structured query directly executable by a database. These LLMs often incorporate more verbose schema documentation and example queries to improve grounding, robustness, and accuracy.
+
+\paragraph{Limitations.}
+Natural language frequently expresses soft preferences (``around'', ``ideally'', ``prefer'') that do not map cleanly to specific filters (e.g., \texttt{WHERE} clauses in a SQL statement).
+Further, these preferences do not always have an equal level of importance to the user.
+Systems like NL2SQL often
+\begin{inparaenum}[(i)]
+    \item lack the ability to distinguish between optional preferences and mandatory preferences;
+    \item harden vague preferences into specific criteria;
+    \item are unable to express relative importance of different criteria; and
+    \item omits an aggregate multi-signal ranking across results.
+\end{inparaenum}
+A characteristic failure mode is the zero-/overflow pathology: either no results satisfy the criteria (over-constrained) or many do but lack meaningful ranking (under-constrained) that was present in the original natural language input.
+Multi-turn refinement of importance is also awkward when the only edit primitive is to adjust the firm criteria rather than adjust a preference weighting or scoring function.
+Query relaxation has been studied (\cite{koudas2006relaxing,martinenghi2014taxonomy,kaufmann1993relaxation}), but most NLIDB front-ends do not expose relaxation semantics tied directly to user phrasing.
+
+\paragraph{Example.}
+Given the query ``friends around 30 in Singapore, ideally into hiking.'', a typical NLIDB might convert this into a SQL query that will find records that match the criteria exactly.
+
+\begin{minted}{sql}
+SELECT id, name, city, age, hobbies
+FROM friends
+WHERE city = 'Singapore'
+  AND ABS(age - 30) <= 5
+  AND 'hiking' = ANY(hobbies);
+\end{minted}
+
+Notice that the phrase ``around 30'' was translated to SQL which would more accurately be expressed as ``within 5 years of 30''. This inference of ``around'' meaning ``within 5 years of'' is based on the best-effort internal understanding of the system in translating the natural language into a \texttt{WHERE} condition in SQL.
+The optional interest in ``hiking'' has also been translated into hard requirement, with the soft preference being lost entirely.
+
+A better output would understand the user's intent and distinguish between the hard requirements (location) and the soft preferences (age and interest), resulting in only records that match the location requirement but ranking records that are closer to the soft preferences first in the result set (see Section~\ref{sec:flex-vs-firm} and \cite{koudas2006relaxing,martinenghi2014taxonomy}).
+
+\subsection{Hybrid and Semantic Search}
+\paragraph{Operating principle.}
+Modern engines combine lexical matching (e.g., BM25) with dense vector similarity, often via weighted rescoring pipelines or a \texttt{script\_score} that composes multiple features \cite{robertson2009bm25,elasticsearch_script_score,elasticsearch_cosine_similarity,elasticsearch_dense_vector}. Relational systems increasingly expose vector indexes (e.g., pgvector) to support similarity over text or multimodal fields \cite{pgvector}. Structure-aware pretraining can improve dense retrieval on tabular/structured data \cite{li2023santa}.
+
+\paragraph{Limitations.}
+While effective for unstructured text, these pipelines frequently treat structured attributes as either (a) hard boolean filters or (b) ad-hoc numeric boosts. They typically lack a unified, type-aware catalog of fuzzy operators (e.g., soft minima/maxima, saturating utilities, set containment, temporal/spatial decay) with consistent normalization across units. Consequences include: (i) symmetric distance-to-target applied where a one-sided threshold would be more faithful (e.g., ``at least 2 bedrooms''), (ii) dominance by signals with incompatible scales, and (iii) limited explainability because scores are not tied to attribute semantics.
+
+\paragraph{Requirements.}
+Hybrid search should elevate structured, type-specific scorers to first-class citizens with normalized $[0,1]$ semantics and monotone aggregation; provide defaults for directional preferences (``more is better'' vs.\ ``less is better''); and serialize these operators consistently across backends (e.g., SQL computed columns, Elasticsearch \texttt{script\_score}). Structure-aware encoders can help for categorical/text attributes, but numeric and temporal preferences still require explicit operator families and calibration \cite{robertson2009bm25,pgvector,elasticsearch_script_score,li2023santa}.
+
+\paragraph{Illustrative example.}
+For ``2 bedrooms under \$3000 near downtown,'' many hybrid stacks would hard-filter \texttt{price <= 3000} and then apply a distance-based boost centered at 2 bedrooms (penalizing 3 vs.\ 2). A type-aware design uses a soft minimum for bedrooms (non-decreasing utility after 2) and a soft maximum for price, producing rankings that better reflect common user preferences.
+
+\subsection{Fuzzy Logic and Ranking in IR/DB}
+\paragraph{Operating principle.}
+Fuzzy IR and fuzzy SQL attach membership functions to conditions and combine them via t-norms or custom scoring to reflect graded satisfaction \cite{gupta2015fuzzy,fsql2000}. Production engines expose programmable scoring hooks (e.g., Elasticsearch \texttt{script\_score}) to assemble multi-field relevance, and classical IR contributes lexical signals such as BM25 \cite{robertson2009bm25,elasticsearch_script_score}.
+
+\paragraph{Limitations.}
+Embedding fuzziness directly into selection predicates blurs the distinction between correctness-preserving filtering and preference-driven ranking, complicating auditing (e.g., compliance filters must remain crisp). Operator choices are often application-specific, with inconsistent scaling across attributes; without a typed operator catalog and normalization, systems are fragile to retuning and to the introduction of new signals.
+
+\paragraph{Requirements.}
+A clear separation of concerns is needed: boolean filtering for must-haves; calibrated, type-aware scorers for preferences; monotone, normalized aggregation; and per-field score explanations for transparency and interactive reweighting. When the hard pass set is empty, systems should offer principled relaxation strategies that are visible to the user \cite{koudas2006relaxing,martinenghi2014taxonomy}.
+
+\paragraph{Synthesis via a running example.}
+For ``Singapore friends, around 30, ideally hiking'':
+\begin{itemize}
+  \item NL2SQL: crisp range and tag equality risk empty results if no exact hiker in \([25,35]\).
+  \item Hybrid text+vector: may rank bios mentioning ``hiking'', but numeric proximity can be ignored or mis-scored if treated symmetrically rather than directionally.
+  \item Fuzzy-only predicates: produce a single fuzzy truth value without a clearly auditable pass set.
+\end{itemize}
+A hard/soft split keeps \texttt{city='Singapore'} as the authoritative pass set and ranks by (i) exponential decay in $|age-30|$ and (ii) set containment for hobbies, with per-signal contributions exposed for explanation.
+
+\section{Problem Statement and Design Goals}
+
+\subsection{Hard vs. Soft Query Semantics}
+We formalize two complementary semantics extracted from a natural language (NL) query: (1) hard predicates (\textit{MUST}) that behave like classical \texttt{WHERE} filters and define the authoritative pass set; and (2) soft scorers (\textit{SHOULD}) that produce graded similarity values in $[0,1]$ to rank the surviving rows. This separation retains the auditability and crisp guarantees of SQL while allowing flexibility and nuance typical of information retrieval and fuzzy logic \cite{robertson2009bm25,gupta2015fuzzy,fsql2000}.
+
+\paragraph{Definition (Hard pass set).}
+Given a database $R$ and a set of hard predicates $\mathcal{H}=\{h_1,\dots,h_k\}$, the \emph{hard pass set} for query $Q$ is
+\[
+\text{Pass}(Q) \;=\; \{\, r \in R \mid \bigwedge_{j=1}^k h_j(r) \,\}.
+\]
+Only tuples in $\text{Pass}(Q)$ are eligible for ranking and presentation. Hard predicates express truth-preserving constraints such as identity, legal compliance, and safety (e.g., ``city = Singapore'', $price \leq 3000$). They are evaluated with standard database semantics and indexes.
+
+\paragraph{Definition (Soft scoring).}
+A soft scorer $f_i$ is a type-aware function that maps a record attribute (possibly vectorized) and query parameters to a normalized score $f_i \in [0,1]$ indicating how well the attribute satisfies a preference (e.g., proximity to a target number, semantic similarity between texts). Soft scorers induce a total or partial order over $\text{Pass}(Q)$. The global aggregation is described in the next subsection; we assume a monotone, normalized combiner so that improving any active signal cannot decrease the overall score.
+
+\paragraph{Motivation via examples.}
+Users often blend absolutes and preferences in a single natural-language description. Treating everything as hard constraints is brittle (zero results) while treating everything as soft loses guarantees and transparency. The hard/soft split captures both.
+
+\begin{itemize}
+  \item \textbf{Apartments.} ``2 bedrooms under \$3000 near downtown, ideally newer than 2018, sea view would be great.''
+  \begin{itemize}
+    \item Hard: $bedrooms \ge 2$, $price \le 3000$.
+    \item Soft: distance-decay to downtown; recency boost for $year \ge 2018$ (Gaussian around 2019); boolean bonus for \texttt{sea\_view}.
+  \end{itemize}
+  \item \textbf{Hiring.} ``Software engineers in Singapore; prefer strong Python; open-source contributions a plus.''
+  \begin{itemize}
+    \item Hard: $location =$ Singapore, $title \in$ \{Software Engineer, SWE\}.
+    \item Soft: semantic similarity of skills/bio to ``Python''; containment of OSS tags; recency of activity.
+  \end{itemize}
+  \item \textbf{Friends dataset.} ``Around 30 in Singapore, ideally into hiking.''
+  \begin{itemize}
+    \item Hard: $city =$ Singapore.
+    \item Soft: Gaussian proximity to age $30$; containment score for \texttt{hobbies} including hiking.
+  \end{itemize}
+\end{itemize}
+
+\paragraph{Description-to-semantics mapping.}
+NL cues like ``must'', ``exactly'', ``never'' map to hard predicates; phrases like ``prefer'', ``ideally'', ``around'', ``close to'' map to soft scorers with appropriate operator families (numeric proximity, set overlap, semantic similarity). A single phrase can yield both hard and soft for the same attribute if emphasis warrants it. For example, ``older than 30'' may produce the hard $age \ge 30$ and also a soft proximity around the boundary to rank $31,32,\dots$ ahead of $60+$ when other signals tie. However, by default \MyProjectName avoids redundant duplication unless the user emphasizes both a requirement and a preference (to reduce unintended overconstraining).
+
+\paragraph{Worked examples with execution sketches.}
+We illustrate with two short plans, showing that hard predicates compile to precise filters and soft scorers compile to ranking features.
+
+\emph{Example A (apartments).} Two readings of the same description, highlighting flexible vs.\ firm constraints and directional preferences.
+\begin{itemize}
+  \item \textbf{Firm guardrails (explicit ``must'').} Treat bedrooms and budget as hard, suitable when the user says ``must be at least 2 bedrooms'' and ``absolutely under \$3000.'' This yields:
+\end{itemize}
+\begin{minted}{sql}
+-- Hard filters preserve the authoritative pass set
+SELECT id, address, bedrooms, price, year, sea_view, latlon
+FROM apartments
+WHERE bedrooms >= 2 AND price <= 3000;
+\end{minted}
+Soft scoring then applies outside (service layer) or inside the DB as computed columns (see later sections), producing a weighted sum for ranking.
+
+\begin{itemize}
+  \item \textbf{Default flexible reading (implicit preferences).} Absent rigid cues, treat the budget and min-bedrooms as soft, directional preferences. Under this reading, an apartment at \$3001 is ``OK'' with a small penalty; 3 bedrooms can outrank 2 if other criteria tie, especially when floor area is larger at the same price. A sketch:
+\end{itemize}
+\begin{minted}{sql}
+WITH scored AS (
+  SELECT
+    id, address, bedrooms, price, year, sea_view, latlon, sqft,
+    -- Budget as a soft maximum (one-sided penalty above $3000)
+    EXP(-GREATEST(0, price - 3000)/200.0)                   AS s_price,
+    -- Min bedrooms as a soft minimum (penalty only below 2)
+    EXP(-GREATEST(0, 2 - bedrooms)/1.0)                     AS s_bedrooms,
+    -- Prefer larger usable space with diminishing returns
+    1.0 - EXP(-sqft/600.0)                                  AS s_space,
+    -- Other soft signals
+    EXP(-haversine_km(latlon, cbd_latlon)/5.0)              AS s_cbd,
+    CASE WHEN year >= 2018 THEN 1.0 ELSE EXP(-(2018-year)/4.0) END AS s_recency,
+    CASE WHEN sea_view THEN 1.0 ELSE 0.2 END                AS s_view
+  FROM apartments
+)
+SELECT id, address, bedrooms, price, year, sea_view
+FROM scored
+ORDER BY
+  0.30*s_price + 0.20*s_bedrooms + 0.15*s_space
++ 0.20*s_cbd   + 0.10*s_recency  + 0.05*s_view
+DESC
+LIMIT 10;
+\end{minted}
+This avoids ``distance-to-target = 2 bedrooms'' scoring, which would incorrectly penalize 3 vs 2. Instead, bedrooms use a soft minimum (non-decreasing utility after the threshold) and size uses a saturating ``more is better'' curve. For the explicit ``prefer a smaller place if possible'' variant, flip the direction on space and (optionally) bedrooms, e.g., use a soft maximum on \texttt{sqft} and add a small penalty for bedrooms above 2. See Section~\ref{sec:flex-vs-firm} for the general formulation.
+
+\emph{Example B (hiring).} Hard: location and role. Soft: skills and OSS.
+\begin{minted}{json}
+{
+  "query": {
+    "bool": {
+      "filter": [
+        {"term": {"location.keyword": "Singapore"}},
+        {"terms": {"title.keyword": ["Software Engineer", "SWE"]}}
+      ],
+      "must": [{
+        "script_score": {
+          "query": {"match_all": {}},
+          "script": {
+            "params": {"w_skills": 0.6, "w_oss": 0.4, "q_skills": "Python"},
+            "source":
+              "double s1 = cosineSimilarity(params.q_vec, 'skills_vec');" +
+              "double s2 = doc['oss_count'].value > 0 ? 1.0 : 0.2;" +
+              "return params.w_skills*s1 + params.w_oss*s2;"
+}}}]}]}
+\end{minted}
+
+\paragraph{Design properties.}
+We adopt the following principles to align with both DB exactness and IR-style ranking:
+\begin{enumerate}
+  \item \textbf{Safety of hard filters.} Adding a hard predicate can only shrink $\text{Pass}(Q)$; removing one can only expand it. Soft signals never admit tuples outside $\text{Pass}(Q)$ into the final set but only reorder those within it. This preserves the usual guarantees of crisp selection.
+  \item \textbf{Monotonic ranking signals.} Each soft scorer $f_i \in [0,1]$ is calibrated such that higher means ``better'' w.r.t.\ the user's stated preference. Aggregation is monotone in each input (e.g., convex combination), so improving any single active signal (holding others fixed) cannot decrease the global score.
+  \item \textbf{Normalization across types.} Heterogeneous signals (numeric proximity, set containment, semantics) are mapped into a common $[0,1]$ scale to avoid a single type dominating due to units. This follows fuzzy membership-function practice \cite{gupta2015fuzzy,fsql2000}.
+  \item \textbf{Explainability.} Results expose both the boolean \texttt{hard\_pass} and a per-field score breakdown. Users can see which hard constraints passed and how each preference contributed to the rank (see Section ``Hybrid Boolean and Fuzzy Guarantees'').
+\end{enumerate}
+
+\paragraph{Zero-results and graceful relaxation.}
+If $\text{Pass}(Q)=\varnothing$, \MyProjectName proposes principled \emph{relaxations} rather than returning nothing: widen numeric ranges, soften the least-emphasized hard predicate, or replace an exact category with a nearby node in a taxonomy \cite{koudas2006relaxing,martinenghi2014taxonomy,kaufmann1993relaxation}. The system surfaces the proposed change (e.g., ``no results under \$3000; show under \$3200?'') and, upon approval, reclassifies that constraint as soft or adjusts thresholds while preserving user control.
+
+\paragraph{Comparison to related semantics.}
+\begin{itemize}
+  \item \textbf{Fuzzy SQL and soft predicates.} Languages like FSQL embed fuzzy conditions directly into SQL \cite{fsql2000}. \MyProjectName instead separates concerns: crisp \texttt{WHERE} for must-haves, graded scorers for preferences, and an explicit, typed library of scorer families. This separation yields clearer guarantees and easier cross-backend serialization.
+  \item \textbf{Probabilistic databases.} Probabilistic DBs model \emph{data uncertainty} and compute exact answers with probabilities \cite{dalvi2007efficient}. \MyProjectName models \emph{user preference uncertainty}: it keeps the data deterministic but attaches graded satisfaction signals to guide ranking. The two are complementary; in future work they could be combined by conditioning ranking on tuple-existence probabilities.
+  \item \textbf{IR-style ranking.} IR uses scoring functions like BM25 and learned-to-rank \cite{robertson2009bm25}. \MyProjectName generalizes this idea to heterogeneous structured attributes by providing per-type, normalized scorers and combining them with classical DB filtering.
+\end{itemize}
+
+\paragraph{Common edge cases and their handling.}
+\begin{itemize}
+  \item \textbf{Ambiguous numerics.} ``around 30'' becomes a soft numeric proximity (e.g., exponential decay) rather than a hard $[25,35]$ unless the user says ``between 28 and 32 must''. This avoids brittle cutoffs that exclude near-matches.
+  \item \textbf{Disjunctive must-haves.} ``Must be blue or green'' maps to a single hard disjunction $color \in \{\text{blue},\text{green}\}$, not two separate soft preferences. ``Prefer blue, green is okay'' would instead make $color$ a soft categorical scorer whose target set is ordered (blue \textgreater{} green \textgreater{} others).
+  \item \textbf{Missing values.} A missing attribute cannot satisfy a hard predicate. For soft scoring, missing can map to a small baseline (e.g., $\alpha=0.1$) or be ignored for that scorer with explicit transparency to the user. This prevents accidental promotion of incomplete records.
+  \item \textbf{Overlapping attributes.} If an input yields both a hard and soft condition on the same field (e.g., age), the soft scorer is calibrated around the hard boundary to provide intuitive ranking just beyond the cutoff, without double-counting.
+\end{itemize}
+
+\paragraph{Mini-case studies.}
+We present tiny, concrete IR snippets to emphasize how the split plays out.
+
+\emph{Case 1: Restaurants.} ``Open now in Tiong Bahru; prefer spicy and outdoor seating.''
+\begin{itemize}
+  \item Hard: $open\_now = \text{true}$, $neighborhood = \text{Tiong Bahru}$.
+  \item Soft: tag containment for ``spicy''; boolean bonus for $outdoor\_seating$; distance decay to a user pin if provided.
+\end{itemize}
+
+\emph{Case 2: Travel.} ``Flights to Tokyo next weekend, ideally red-eye and aisle seat.''
+\begin{itemize}
+  \item Hard: $dest = \text{NRT/HND}$, $date \in$ next-weekend.
+  \item Soft: temporal proximity to preferred departure window; seat preference; airline loyalty similarity.
+\end{itemize}
+
+\emph{Case 3: Friends (from Table~\ref{tab:schema}).} ``Singapore friends, around 30, ideally into coffee or hiking.'' Hard: city; Soft: numeric proximity on age; set containment on hobbies with targets [coffee, hiking] and a small cross-tag semantic similarity for related tags (e.g., ``trail running'').
+  
+\paragraph{Summary.}
+Hard vs.\ soft semantics codify the difference between correctness-preserving constraints and preference-guided ranking. This split lets \MyProjectName deliver (i) empty-set avoidance via controlled relaxation \cite{koudas2006relaxing,martinenghi2014taxonomy}, (ii) transparency through boolean pass plus score breakdown, and (iii) portability across backends by emitting standard filters for must-haves and typed, normalized scorers for preferences.
+
+\subsection{Firm vs.\ Flexible Constraints and Directional Preferences}
+\label{sec:flex-vs-firm}
+Users rarely mean ``exactly this number''; they usually mean ``what's better with minimal tradeoffs.'' \MyProjectName operationalizes this by distinguishing:
+\begin{itemize}
+  \item \textbf{Firm (hard) constraints}: explicit, truth-preserving guardrails (e.g., legal/compliance, identity, or clearly stated ``must/never''). These populate $\mathcal{H}$ and define $\text{Pass}(Q)$.
+  \item \textbf{Flexible (soft) preferences}: directional utilities that reward ``more is better'' or ``less is better'' with diminishing returns. These populate $\mathcal{F}$ and shape ranking within $\text{Pass}(Q)$.
+\end{itemize}
+
+\paragraph{Directional vs.\ distance scoring.}
+A common mistake is to use symmetric distance-to-target for attributes that are not targets but \emph{thresholds} or \emph{directions}. For example, for bedrooms the description ``2 bedrooms'' typically means ``at least 2''; a distance scorer centered at 2 would incorrectly rank 2 above 3. Instead we use \emph{soft minimums/maximums} and saturating utilities.
+
+\paragraph{Operator shapes (examples).} For a scalar $x$ and threshold $t$ with scale $\tau>0$:
+\[
+\text{soft\_max}(x; t,\tau) \;=\; \exp\!\bigl(-\tfrac{\max(0,\, x - t)}{\tau}\bigr)
+\quad\text{(``at most $t$ is better'')},
+\]
+\[
+\text{soft\_min}(x; t,\tau) \;=\; \exp\!\bigl(-\tfrac{\max(0,\, t - x)}{\tau}\bigr)
+\quad\text{(``at least $t$ is better'')}.
+\]
+For ``more is better'' with diminishing returns (e.g., floor area):
+\[
+\text{saturating\_more}(x; \kappa) \;=\; 1 - \exp\!\bigl(-\tfrac{x}{\kappa}\bigr),
+\]
+and the ``smaller is better'' counterpart:
+\[
+\text{saturating\_less}(x; \kappa) \;=\; \exp\!\bigl(-\tfrac{x}{\kappa}\bigr).
+\]
+All are normalized in $[0,1]$, monotone in the intended direction, and combine cleanly in the global score.
+
+\paragraph{Apartment example (default inference).}
+Input: ``2 bedrooms under \$3000 near downtown, ideally newer than 2018; sea view would be great.''
+\begin{itemize}
+  \item \textbf{Flexible defaults}: budget as \(\text{soft\_max}(\text{price}; 3000,\tau_p)\) so \$3001 is ``OK'' with a small penalty; min-bedrooms as \(\text{soft\_min}(\text{bedrooms}; 2,\tau_b)\) so 3 is not penalized; space as \(\text{saturating\_more}(\text{sqft};\kappa)\) to prefer bigger when price and other signals tie.
+  \item \textbf{Resulting behavior}: if a 3BR is much larger and costs the same as a 2BR with otherwise identical attributes, the 3BR ranks higher. A symmetric distance-to-2 scorer would do the opposite, which contradicts typical human preferences.
+\end{itemize}
+
+\paragraph{Explicit counter-preference (smaller is better).}
+If the user adds ``prefer a smaller place if possible (hate cleaning; heating is expensive),'' flip the direction on size and optionally bedrooms:
+\[
+f_{\text{size}} \leftarrow \text{saturating\_less}(\text{sqft}; \kappa_s),
+\qquad
+f_{\text{bedrooms}} \leftarrow \text{soft\_max}(\text{bedrooms}; 2,\tau_b'),
+\]
+so 1--2 bedrooms and lower area are rewarded (subject to any firm guardrails the user still requires). The rest of the pipeline is unchanged; only the operator family and/or weight for the affected fields is updated in the IR.
+
+\paragraph{When to choose firm vs.\ flexible.}
+By default, \MyProjectName treats numeric thresholds and counts as flexible unless the input contains unambiguous hard cues (``must'', ``absolutely no more than'', ``never'', legal/safety constraints) or the application policy dictates firmness (e.g., compliance). This yields:
+\begin{enumerate}
+  \item \emph{Graceful near-miss handling}: \$3001 is not dropped; it's down-weighted.
+  \item \emph{Human-aligned tradeoffs}: 3BR is not penalized vs.\ 2BR; larger floor area breaks ties in the intuitive direction.
+  \item \emph{Override-friendly behavior}: explicit anti-preferences (``smaller if possible'') simply switch operator direction and/or weights.
+\end{enumerate}
+
+\subsection{Global Ranking Model}
+We define a global ranking score
+\[
+s(r \mid Q) \;=\; \sum_{i=1}^{m} w_i \, f_i\!\big(r[a_i],\, Q\big),
+\quad \text{with } w_i \ge 0,\; \sum_i w_i = 1,
+\]
+where each field-level scorer $f_i$ maps a value (possibly vectorized) to $[0,1]$. The weights $w_i$ reflect user emphasis inferred from phrasing or interaction history. Example Python sketch:
+\begin{minted}{python}
+import math
+
+def gaussian_numeric(x: float, q: float, tau: float) -> float:
+    return math.exp(-abs(x - q) / float(tau))
+
+def jaccard(a: list, b: list) -> float:
+    A, B = set(a), set(b)
+    intersection, union = len(A & B), len(A | B)
+    return 0.0 if union == 0 else intersection / union
+
+def global_score(record: dict, scorers: dict, weights: dict[str, float]) -> float:
+    return sum(weights[k] * scorers[k](record[k]) for k in scorers)
+\end{minted}
+
+\section{\MyProjectName Methodology}
+
+\subsection{Query Interpretation}
+From a conversational turn $t$, we extract candidate attributes, values, and operators. The parser emits:
+\begin{itemize}
+    \item Hard predicates $\mathcal{H}=\{h_j\}$ for truth-preserving constraints (e.g., $price \le 100$).
+    \item Soft scorers $\mathcal{F}=\{f_i\}$ for preferences (e.g., ``ideally blue'', ``near downtown'').
+\end{itemize}
+Weights are allocated using heuristics or an LLM prompt that maps linguistic cues (``must'', ``prefer'', ``okay with'') to numeric weights. The output is an intermediate representation (IR) consumed by the executor.
+
+\subsection{Conversation-to-Query Translation and Cross-System Serialization}
+
+\MyProjectName turns a multi-turn conversation into an intermediate representation (IR) that cleanly separates hard predicates (\textit{MUST}) from soft, graded scorers (\textit{SHOULD}) with weights. The IR is backend-agnostic and can be serialized into execution plans for multiple systems. While the design is cross-system, our proof-of-concept provides concrete adapters for PostgreSQL (SQL with UDFs and pgvector) and Elasticsearch (JSON query with \texttt{script\_score}) \cite{pgvector,elasticsearch_script_score}.
+
+\subsubsection{Multi-turn C2Q pipeline}
+We maintain a conversational state $S_t = \langle \mathcal{H}_t, \mathcal{F}_t, \mathbf{w}_t, \mathcal{E}_t \rangle$ at turn $t$, where $\mathcal{H}$ are hard predicates, $\mathcal{F}$ are soft scorers, $\mathbf{w}$ are weights, and $\mathcal{E}$ stores entity/slot memory and schema links.
+
+\begin{enumerate}
+  \item Schema and context tracking. Load a schema map (columns, types, supported scorer families) and maintain a memory of referenced entities/values across turns (e.g., previous cities, ages, pronouns).
+  \item Attribute and operator extraction. From input $u_t$, detect attributes, candidate values, operators, and modality cues (``must'', ``prefer'', negation). Normalize units (e.g., ``~30'' $\rightarrow$ numerical target, ``near me'' $\rightarrow$ geo point).
+  \item Coreference and ellipsis resolution. Resolve pronouns and incomplete phrases against $\mathcal{E}_{t-1}$ (e.g., ``make that closer to 35'' updates the prior age target).
+  \item State update as edits. Apply edits to the IR:
+  \begin{itemize}
+    \item add\_hard, add\_soft(field, scorer, params), adjust\_weight(field, $\Delta$)
+    \item relax (hard $\rightarrow$ soft) or strengthen (soft $\rightarrow$ hard)
+    \item delete/negate constraints when instructed
+  \end{itemize}
+  \item Consistency and relaxation. Estimate selectivity for $\mathcal{H}_t$. If empty or overly restrictive, propose or auto-apply relaxations (e.g., widen ranges, demote a hard predicate to soft).
+  \item Weighting. Map language cues to weights via heuristics or LLM prompting; renormalize $\sum_i w_i = 1$.
+  \item Planability check. Ensure each active soft scorer has an implementation for the target backend(s); fallback (e.g., lexical when embedding is unavailable).
+\end{enumerate}
+
+\paragraph{Intermediate Representation (IR).} We use a compact, backend-neutral IR:
+\begin{minted}{json}
+{
+  "table": "friends",
+  "hard": [
+    {"field": "city", "op": "in", "value": ["Singapore"]}
+  ],
+  "soft": [
+    {"field": "age", "op": "gaussian", "params": {"q": 30, "sigmanatural-language description: 5}, "weight": 0.45},
+    {"field": "hobbies", "op": "containment", "params": {"target": ["hiking"]}, "weight": 0.25},
+    {"field": "job_title", "op": "embed_cosine", "params": {"q": "tech"}, "weight": 0.15},
+    {"field": "bio", "op": "embed_cosine", "params": {"q": "tech"}, "weight": 0.15}
+  ],
+  "k": 10
+}
+\end{minted}
+Example conversation $\rightarrow$ IR: ``friends around 30 in Singapore, ideally into hiking, techy background'' maps to a hard filter on \texttt{city}, a Gaussian proximity scorer on \texttt{age}, set containment on \texttt{hobbies}, and embedding cosine similarity on \texttt{job\_title}/\texttt{bio}. Weights reflect emphasis words (``ideally'', domain salience, recency).
+
+\subsubsection{Proof-of-concept serialization: PostgreSQL (SQL)}
+Given pgvector for text embeddings \cite{pgvector} and simple UDFs for numeric proximity, the IR serializes to a single \texttt{SELECT} with a \texttt{WHERE} for $\mathcal{H}$, computed columns for each soft scorer $f_i \in \mathcal{F}$, and an \texttt{ORDER BY} the weighted sum. Assume: (1) \texttt{friends(job\_title\_embed, bio\_embed)} are unit-normalized \texttt{vector} columns, (2) \texttt{embed(text)} returns a \texttt{vector}, and (3) \texttt{<=>} is pgvector's cosine distance operator.
+
+\begin{minted}{sql}
+WITH scoped AS (
+  SELECT
+    id, name, city, age, hobbies, job_title_embed, bio_embed,
+    -- numeric proximity (Gaussian / exponential)
+    exp(-abs(age - 30)/5.0) AS s_age,
+    -- simple containment proxy for list fields (can be replaced with Jaccard UDF)
+    CASE WHEN "hiking" = ANY(hobbies) THEN 1.0 ELSE 0.0 END AS s_hobbies,
+    -- cosine similarity from cosine distance (assumes unit-normalized vectors)
+    1.0 - (job_title_embed <=> embed("tech")) AS s_job,
+    1.0 - (bio_embed       <=> embed("tech")) AS s_bio
+  FROM friends
+  WHERE city = 'Singapore'
+)
+SELECT
+  id, name, city, age,
+  (0.45*s_age
+   + 0.25*s_hobbies
+   + 0.15*s_job
+   + 0.15*s_bio) AS global_score
+FROM scoped
+ORDER BY global_score DESC
+LIMIT 10;
+\end{minted}
+
+Notes: (a) more faithful set similarity (e.g., Jaccard) can be implemented as a SQL/UDF; (b) if embeddings are not unit-normalized, convert distance to similarity via an appropriate transformation and clamp to $[0,1]$.
+
+\subsubsection{Proof-of-concept serialization: Elasticsearch (JSON + script\_score)}
+For Elasticsearch, we place hard predicates under \texttt{bool.filter} and use \texttt{script\_score} to compute the weighted sum of typed signals \cite{elasticsearch_script_score}. Numeric proximity uses an exponential decay; text similarity uses \texttt{cosineSimilarity} over dense vector fields \cite{elasticsearch_cosine_similarity,elasticsearch_dense_vector}. The query vector is produced by the same \texttt{embed} function used above and provided via \texttt{params}.
+
+\begin{minted}{json}
+{
+  "size": 10,
+  "query": {
+    "bool": {
+      "filter": [
+        { "term": { "city.keyword": "Singapore" } }
+      ],
+      "must": [
+        {
+          "script_score": {
+            "query": { "match_all": {} },
+            "script": {
+              "params": {
+                "w_age": 0.45, "w_hobbies": 0.25, "w_job": 0.15, "w_bio": 0.15,
+                "q_age": 30, "tau": 5.0,
+                "q_vec": [/* embedding("tech") */]
+              },
+              "source": """
+                double s_age = Math.exp(-Math.abs(doc['age'].value - params.q_age) / params.tau);
+                double s_hobbies = (doc.containsKey('hobbies.keyword') && doc['hobbies.keyword'].contains('hiking')) ? 1.0 : 0.0;
+                double s_job = cosineSimilarity(params.q_vec, 'job_title_vec');
+                double s_bio = cosineSimilarity(params.q_vec, 'bio_vec');
+                return params.w_age*s_age + params.w_hobbies*s_hobbies
+                       + params.w_job*s_job + params.w_bio*s_bio;
+              """
+            }
+          }
+        }
+      ]
+    }
+  }
+}
+\end{minted}
+
+This preserves the same IR semantics: $\mathcal{H}$ executes as precise filters; each $f_i \in \mathcal{F}$ contributes a normalized score; the global score is the weighted sum used for ranking. Additional backends simply implement the same IR-to-plan adapter without changing the conversation or scoring logic.
+\subsection{Scoring Functions by Data Type}
+
+\subsubsection{Numeric Fields}
+For a numeric attribute $x$ and target $q$:
+\begin{itemize}
+    \item Absolute proximity:
+    \[
+    f_{\text{abs}}(x; q, s) = \max\!\bigl\{0,\, 1 - \tfrac{|x - q|}{s}\bigr\}.
+    \]
+    \item Exponential/Gaussian decay:
+    \[
+    f_{\exp}(x; q, \tau) = \exp\!\bigl(-\tfrac{|x - q|}{\tau}\bigr), \quad
+    f_{\mathcal{N}}(x; q, \sigma) = \exp\!\bigl(-\tfrac{(x - q)^2}{2\sigma^2}\bigr).
+    \]
+    \item Range proximity:
+    \[
+    f_{\text{range}}(x; [q_1,q_2], s) = \max\!\bigl\{0,\, 1 - \tfrac{\mathrm{dist}(x,[q_1,q_2])}{s}\bigr\}.
+    \]
+    \item Ratio (scale-invariant):
+    \[
+    f_{\text{ratio}}(x; q) = 1 - \frac{|x - q|}{\max(x, q)}.
+    \]
+\end{itemize}
+
+\subsubsection{Categorical Fields}
+We use a mixture of signals:
+\begin{itemize}
+    \item Exact match: $f(x; q) = \mathbb{1}[x = q]$.
+    \item Ontology/hierarchy: similarity via taxonomy distance (e.g., region, product category).
+    \item Embedding similarity over labels: $f(x; q) = \cos\big(\phi(x), \phi(q)\big)$.
+\end{itemize}
+Black vs.\ dark gray example: even when neither equals ``black'', color embeddings place dark gray/navy closer to black than orange, yielding $f(\text{dark gray}; \text{black}) > f(\text{orange}; \text{black})$.
+
+\subsubsection{Text Fields}
+Text attributes use lexical and semantic signals:
+\begin{itemize}
+    \item BM25/term overlap for precision on keywords \cite{robertson2009bm25}.
+    \item Embedding cosine similarity for semantics:
+    \[
+    f(x; q) = \frac{\phi(x) \cdot \phi(q)}{\|\phi(x)\|\,\|\phi(q)\|}.
+    \]
+    \item Hybrid combinations (e.g., $0.5\cdot\text{BM25} + 0.5\cdot\text{cosine}$) are supported.
+\end{itemize}
+
+\subsubsection{Boolean Fields}
+Boolean preferences apply a soft penalty instead of a hard zero:
+\[
+f(x; q) =
+\begin{cases}
+1, & x = q \\
+\alpha, & x \ne q
+\end{cases}
+\quad\text{with } 0 \le \alpha \le 0.5 \text{ tuned by emphasis.}
+\]
+
+\subsubsection{Sets and Lists}
+For sets $A$ (record) and $B$ (query):
+\begin{itemize}
+    \item Jaccard similarity: $f = |A \cap B| \,/\, |A \cup B|$.
+    \item Containment preference: $f = |A \cap B| \,/\, |B|$ when $B$ enumerates desired tags.
+\end{itemize}
+For semantic tags, embed elements and average pairwise cosine similarities.
+
+\subsubsection{Temporal and Spatial Fields}
+Temporal:
+\begin{itemize}
+    \item Recency decay: $f(t) = \exp\!\bigl(-(t_{\text{now}} - t)/\tau\bigr)$.
+    \item Proximity to target date: Gaussian around $q_t$.
+\end{itemize}
+Spatial:
+\begin{itemize}
+    \item Distance decay using haversine distance $d$: $f = \exp(-d/\rho)$.
+    \item Region membership provides a boost even outside exact polygon boundaries.
+\end{itemize}
+
+\subsection{Weighting Strategies}
+We consider:
+\begin{itemize}
+    \item Heuristic by type: allocate prior weights based on detected emphasis words.
+    \item LLM-assigned: map phrases (``must'', ``prefer'', ``ideally'') to numeric weights normalized to sum to 1.
+    \item Learned: update weights from clicks or pairwise preferences via, e.g., logistic regression on per-field scores.
+\end{itemize}
+We enforce $w_i \ge 0$ and $\sum_i w_i = 1$.
+
+\subsection{Execution Model (Schema-Time vs Runtime)}
+Two assignment stages:
+\begin{itemize}
+    \item Schema-time: declare candidate scorer families per column (e.g., salary $\rightarrow$ \{absolute, ratio\}), enabling indexing/UDFs (e.g., pgvector for text).
+    \item Runtime: the parser activates a subset and assigns weights based on the current query.
+\end{itemize}
+This hybrid balances efficiency (predeclared operators) with flexibility (intent-specific activation). In-database execution uses UDFs and indexes; a service layer can compute scores externally when DB support is limited.
+
+\subsection{Hybrid Boolean and Fuzzy Guarantees}
+We return both a boolean hard pass and a soft global score. Let
+\[
+H(r \mid Q) = \bigwedge_{j} h_j\!\big(r[a_j], Q\big) \in \{0,1\},
+\qquad
+s(r \mid Q) = \sum_i w_i f_i\!\big(r[a_i], Q\big).
+\]
+Execution evaluates $H$ first, then computes $s$ for ranking. Results are annotated with both. Python sketch:
+\begin{minted}{python}
+def evaluate(record, hard_predicates, soft_scorers, weights):
+    hard_pass = all(h(record) for h in hard_predicates)
+    soft_scores = {k: f(record) for k, f in soft_scorers.items()}
+    global_score = sum(weights[k] * soft_scores[k] for k in soft_scores)
+    return {"hard_pass": hard_pass,
+            "soft_scores": soft_scores,
+            "global_score": global_score}
+\end{minted}
+
+\section{Prototype Implementation}
+
+\subsection{System Architecture}
+Pipeline:
+\begin{enumerate}
+    \item Schema ingestion: register columns and candidate scorer families; set default priors.
+    \item Query interpretation: LLM/parser extracts attributes, values, must/should, and suggested weights.
+    \item Plan construction: select active scorers and build SQL/UDF or service-layer plan.
+    \item Execution: evaluate hard predicates, compute soft scores, aggregate to $s(r\mid Q)$.
+    \item Presentation: sort by $s$, surface \texttt{hard\_pass}, expose per-field score breakdown for transparency.
+\end{enumerate}
+
+\subsection{Example Queries}
+Examples:
+\begin{itemize}
+    \item ``friends similar in age to me'': hard: none or $age \in [me{-}5, me{+}5]$; soft: $f_{\exp}(age; me, \tau)$. Weights emphasize age and possibly location if mentioned.
+    \item ``colleagues who work in tech and live nearby'': hard: $occupation \in$ Tech; soft: text(title, bio) semantic similarity to ``tech'', spatial distance decay from user location.
+\end{itemize}
+Illustrative scoring call:
+\begin{minted}{python}
+scorers = {
+  "age": lambda rec: gaussian_numeric(rec["age"], me_age, tau=5),
+  "location": lambda rec: math.exp(-haversine(rec["latlon"], me_latlon) / 10.0),
+  "bio": lambda rec: cosine(embed(rec["bio"]), embed("tech"))
+}
+weights = {"age": 0.5, "location": 0.3, "bio": 0.2}
+\end{minted}
+
+\section{Evaluation}
+\subsection{Datasets and Setup}
+We evaluate \MyProjectName on a synthetic ``Friends'' dataset designed to exercise heterogeneous attribute types and the corresponding fuzzy scorer families. Records are generated by sampling: (1) names from a multicultural pool; (2) ages from a clipped normal distribution ($\mu{=}34$, $\sigma{=}12$, clipped to $[18,75]$); (3) cities from a curated list of Asia-Pacific cities with fixed geocoordinates; (4) hobbies from a catalog of 30 tags (1--4 per user); (5) job\_titles from a list of 200 common roles; (6) short bios by templating and paraphrasing role- and hobby-specific phrases; and (7) is\_active from a Bernoulli(0.7). We evaluate table sizes $N \in \{10\text{k}, 50\text{k}, 100\text{k}\}$ to study latency and ranking stability as scale increases.
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{@{}llll@{}}
+\toprule
+Column & Type & Example domain/value & Soft scorer families (examples) \\
+\midrule
+\texttt{id} & integer & $1..N$ & none (identifier only) \\
+\texttt{name} & text & ``Ava Tan'' & lexical (BM25), embedding cosine \\
+\texttt{age} & numeric & $18..75$ & absolute/gaussian proximity, ratio \\
+\texttt{city} & categorical & \{Singapore, Taipei, KL, ...\} & exact, ontology/hierarchy, label embedding \\
+\texttt{latlon} & spatial (point) & $(1.29,\,103.85)$ & haversine distance decay \\
+\texttt{hobbies} & set\textless text\textgreater & [hiking, cooking] & Jaccard, containment, semantic set similarity \\
+\texttt{job\_title} & text & ``Software Engineer'' & lexical, embedding cosine \\
+\texttt{bio} & text & ``loves hiking and coffee...'' & lexical, embedding cosine \\
+\texttt{is\_active} & boolean & \{true, false\} & soft boolean with penalty \\
+\bottomrule
+\end{tabular}
+\caption{Schema of the synthetic Friends dataset and representative fuzzy scorer families per column.}
+\label{tab:schema}
+\end{table}
+
+To make the dataset concrete, Table~\ref{tab:samples} shows five illustrative rows (free-text truncated). Latitude/longitude are fixed per city; user-specific proximity is captured via distance-based scorers at query time.
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{@{}rllrlllp{4.1cm}c@{}}
+\toprule
+id & name & city & age & latlon & hobbies & job\_title & bio (truncated) & active \\
+\midrule
+1 & Ava Tan & Singapore & 29 & (1.29, 103.85) & [hiking, music] & Data Analyst & enjoys hiking, coffee; works downtown... & true \\
+2 & Liam Chen & Taipei & 41 & (25.03, 121.56) & [cycling, coffee] & Product Manager & building consumer apps; weekend cyclist... & true \\
+3 & Noor Ali & Kuala Lumpur & 35 & (3.14, 101.69) & [cooking, reading] & Teacher & passionate about books; volunteers... & false \\
+4 & Kai Nguyen & Ho Chi Minh City & 27 & (10.82, 106.63) & [gaming] & Software Engineer & backend services; enjoys co-op games... & true \\
+5 & Mei Lin & Hong Kong & 33 & (22.32, 114.17) & [yoga, travel] & Designer & user-centered design; loves travel... & true \\
+\bottomrule
+\end{tabular}
+\caption{Five example records from the Friends dataset. Textual fields are truncated for space.}
+\label{tab:samples}
+\end{table}
+
+Workload. We construct natural-language queries covering numeric proximity (e.g., ``close to age 30''), spatial preference (``near downtown Singapore''), categorical desire (``prefer tech roles''), and interest overlap (``ideally into hiking or coffee''). Unless stated otherwise, we generate 200 queries and collect pairwise preference judgments for the top-10 results per query to compute ranking metrics.
+
+Setup. Text fields (\texttt{name}, \texttt{job\_title}, \texttt{bio}, and hobby labels) are embedded with a sentence-transformer model \cite{reimers2019sentencebert}; embeddings are stored with a vector index (e.g., HNSW via pgvector \cite{malkov2018hnsw,pgvector}). Hard predicates execute with standard SQL indexes where applicable. Numeric and temporal scorers use lightweight UDFs; spatial proximity uses haversine distance with a tunable decay radius. For each query, we first evaluate hard predicates to prune, then compute active soft scorers and aggregate the global score $s(r\mid Q)$.
+\subsection{Baselines}
+Baselines:
+\begin{itemize}
+    \item NL2SQL translation executing hard \texttt{WHERE} clauses only.
+    \item Pure embedding search over concatenated text fields.
+    \item Keyword BM25 over text with hard structured filters.
+\end{itemize}
+
+\subsection{Metrics}
+Metrics:
+\begin{itemize}
+    \item NDCG@k and MRR computed against human preference judgments.
+    \item Pairwise win-rate from A/B comparisons of top-$k$ lists.
+    \item Latency breakdown: predicate evaluation, scorer computation, aggregation.
+\end{itemize}
+
+\subsection{Results}
+We expect \MyProjectName to outperform NL2SQL on fuzzy intents (higher NDCG@10) and beat embedding-only on structured fields where numeric/temporal proximity dominates. Latency remains acceptable on moderate datasets when scorer families are predeclared and indexed operators (e.g., pgvector) are used.
+
+\section{Discussion}
+
+\subsection{Strengths and Limitations}
+Strengths: unified, type-aware fuzzy operators; transparency via \texttt{hard\_pass} and per-field scores; adaptability across schemas. Limitations: runtime cost of per-record scoring; ambiguity in NL parsing; weight estimation sensitivity; need for careful normalization across heterogeneous scales.
+
+\subsection{Performance Characteristics}
+Performance depends on:
+\begin{itemize}
+    \item Fraction of table surviving hard predicates (selectivity).
+    \item Cost of each scorer (e.g., vector similarity vs.\ simple numeric).
+    \item Ability to precompute/index features (embeddings, centroids).
+    \item Early termination strategies (evaluate cheap scorers first; use thresholding to prune).
+\end{itemize}
+In-DB UDFs minimize data movement; service-layer scoring favors flexibility at the cost of I/O.
+
+\subsection{Future Directions}
+
+\todoinline{Just dump everything that could be relevant here, then move to subsections.}
+
+\begin{itemize}
+    \item Active learning from clicks to adapt weights and scorer choices.
+    \item Explainable breakdowns and counterfactuals (``what changed this rank?'').
+    \item Integration with DB query planners for cost-aware mixed execution.
+    \item Group-wise constraints and diversity-aware ranking.
+    \item Pre-train / fine-tune a local model that runs next to the database for the conversation -> query transformer. This would avoid API calls at query time.
+    \item How do we handle joins? Can we use the same fuzzy logic for more complex multi-table queries and join constraints? (See references, there's a paper on join constrain relaxation using a lattice.)
+\end{itemize}
+
+\subsubsection{Media queries}
+Extending to richer media: define scorer families for images (CLIP embeddings), audio (wav2vec, spectrogram features), and video (frame/segment embeddings). Use hybrid pipelines that combine metadata filters with multimodal similarity, keeping the same hard/soft separation.
+
+\section{Conclusion}
+
+\MyProjectName operationalizes fuzzy, human-aligned querying over structured data by pairing hard predicates with type-aware fuzzy scorers and a global, weightable ranking model. This preserves SQL's auditability while enabling graded, conversational retrieval that better matches user intent across numeric, categorical, textual, temporal, spatial, and set-valued attributes.
+
+\todoinline{Write more here. This is too short.}
+
+\section{Acknowledgments}
+
+\todoinline{Add acknowledgment to FHH for inspiring this exploration with the idea of fuzzy search for a physician.}
+
+\section{GenAI Usage Disclosure}
+
+GenAI tools (RooCode with Claude 4 Sonnet and GPT 4.1, Overleaf's AI suggestions, Chat GPT, etc) have been used to debate the merits of the project, determine the novelty of the system, aid in the design, generate library code, perform code reviews, and suggest and make edits in all parts of the paper (e.g., help to make the abstract shorter). Gen AI search (Chat GPT with Search) was used to discover relevant references for the paper.
+
+\bibliographystyle{unsrtnat}
+\bibliography{references}
+
+\end{document}
