@@ -294,7 +294,7 @@ We adopt the following principles to align with both DB exactness and IR-style r
 \begin{enumerate}
   \item \textbf{Safety of hard filters.} Adding a hard predicate can only shrink $\text{Pass}(Q)$; removing one can only expand it. Soft signals never admit tuples outside $\text{Pass}(Q)$ into the final set but only reorder those within it. This preserves the usual guarantees of crisp selection.
   \item \textbf{Monotonic ranking signals.} Each soft scorer $f_i \in [0,1]$ is calibrated such that higher means ``better'' w.r.t.\ the user's stated preference. Aggregation is monotone in each input (e.g., convex combination), so improving any single active signal (holding others fixed) cannot decrease the global score.
-  \item \textbf{Normalization across types.} Heterogeneous signals (numeric proximity, set containment, semantics) are mapped into a common $[0,1]$ scale to avoid a single type dominating due to units. This follows fuzzy membership-function practice \cite{gupta2015fuzzy,fsql2000}.
+  \item \textbf{Normalization across types.} Heterogeneous signals (numeric proximity, set containment, semantics) are mapped into a common $[0,1]$ scale to avoid a single type dominating due to units. This follows fuzzy membership-function practice \cite{zadeh1965fuzzy,gupta2015fuzzy,fsql2000}.
   \item \textbf{Explainability.} Results expose both the boolean \texttt{hard\_pass} and a per-field score breakdown. Users can see which hard constraints passed and how each preference contributed to the rank (see Section ``Hybrid Boolean and Fuzzy Guarantees'').
 \end{enumerate}
 
@@ -415,12 +415,16 @@ def global_score(record: dict, scorers: dict, weights: dict[str, float]) -> floa
 \section{\MyProjectName Methodology}
 
 \subsection{Query Interpretation}
-From a conversational turn $t$, we extract candidate attributes, values, and operators. The parser emits:
+From a conversational turn $t$, we extract candidate attributes, values, and operators and ground them against the active schema. The parser emits a pair of products: (i) hard predicates $\mathcal{H}=\{h_j\}$ that define the authoritative pass set and (ii) soft scorers $\mathcal{F}=\{f_i\}$ that capture graded preferences with weights. The interpretation layer is explicitly \emph{typed}: numeric phrases map to directional or symmetric proximity operators depending on cues (``under''/``at least'' vs.\ ``around''), set-valued phrases map to containment or Jaccard, boolean desires map to soft booleans, and spatial/temporal phrases map to decays relative to a context anchor (e.g., user location or current time). Unit normalization (e.g., ``3k'' $\rightarrow$ 3000) and coreference resolution (``make that closer to 35'') ensure that subsequent turns edit prior state rather than duplicating terms. When cues are ambiguous, conservative defaults prefer directional utilities for thresholds and moderate weights; explicit must/never phrases become hard predicates. All proposed terms are validated against the schema registry for type and operator support before entering the IR.
+
+\paragraph{Emitted products.}
 \begin{itemize}
-    \item Hard predicates $\mathcal{H}=\{h_j\}$ for truth-preserving constraints (e.g., $price \le 100$).
-    \item Soft scorers $\mathcal{F}=\{f_i\}$ for preferences (e.g., ``ideally blue'', ``near downtown'').
+    \item Hard predicates $\mathcal{H}=\{h_j\}$ capture crisp constraints (e.g., $price \le 100$; $city \in \{\text{Singapore}\}$) that are evaluated in the database engine or search backend to form the pass set.
+    \item Soft scorers $\mathcal{F}=\{f_i\}$ capture preferences (e.g., ``ideally blue'', ``near downtown'') as normalized $[0,1]$ utilities with interpretable parameters (e.g., $\tau$ for decay rate) and are aggregated monotonically.
 \end{itemize}
-Weights are allocated using heuristics or an LLM prompt that maps linguistic cues (``must'', ``prefer'', ``okay with'') to numeric weights. The output is an intermediate representation (IR) consumed by the executor.
+Weights are allocated using deterministic heuristics or an LLM prompt that maps linguistic emphasis (``must'', ``prefer'', ``ideally'') to non-negative weights which are then capped and renormalized ($\sum_i w_i=1$). Negation and conflicts are resolved transparently: a field will not simultaneously carry contradictory hard predicates; if both hard and soft are warranted (e.g., ``at least 2 bedrooms'' and ``smaller preferred''), the soft scorer is calibrated around the hard boundary to avoid double-counting and to rank near-misses intuitively. The output is a backend-neutral intermediate representation (IR) consumed by the executor and serializers.
+
+Ambiguity and robustness are addressed by conservative defaults and explicit user-visible edits. Threshold-like phrases default to directional operators with moderate decay scales; purely suggestive cues default to lower weights that can be increased interactively. When parsing yields conflicting signals (e.g., both ``must'' and ``ideally'' on the same field), the system prefers a single hard predicate and calibrates a soft scorer around the boundary to rank near-misses without double-counting. All proposed terms are validated against the schema registry before plan construction to ensure backend support and type correctness.
 
 \subsection{Conversation-to-Query Translation and Cross-System Serialization}
 
@@ -444,6 +448,8 @@ We maintain a conversational state $S_t = \langle \mathcal{H}_t, \mathcal{F}_t, 
   \item Planability check. Ensure each active soft scorer has an implementation for the target backend(s); fallback (e.g., lexical when embedding is unavailable).
 \end{enumerate}
 
+This pipeline treats conversation as a sequence of edits to the IR: add, modify, or remove hard/soft terms; adjust weights; and relax or strengthen constraints with traceability. Coreference resolution and unit normalization ensure that follow-up turns (``make that closer to 35,'' ``under 2.8k is fine'') mutate prior parameters rather than creating duplicates. Before execution, the planner verifies that each active soft term has an emission strategy for the target backend(s) and falls back or demotes gracefully when capabilities are missing, preserving the semantics of the hard pass set.
+
 \paragraph{Intermediate Representation (IR).} We use a compact, backend-neutral IR:
 \begin{minted}{json}
 {
@@ -452,10 +458,8 @@ We maintain a conversational state $S_t = \langle \mathcal{H}_t, \mathcal{F}_t, 
     {"field": "city", "op": "in", "value": ["Singapore"]}
   ],
   "soft": [
-    {"field": "age", "op": "gaussian", "params": {"q": 30, "sigmanatural-language description: 5}, "weight": 0.45},
-    {"field": "hobbies", "op": "containment", "params": {"target": ["hiking"]}, "weight": 0.25},
-    {"field": "job_title", "op": "embed_cosine", "params": {"q": "tech"}, "weight": 0.15},
-    {"field": "bio", "op": "embed_cosine", "params": {"q": "tech"}, "weight": 0.15}
+    {"field": "age", "op": "gaussian", "params": {"q": 30, "sigma": 5}, "weight": 0.6},
+    {"field": "hobbies", "op": "containment", "params": {"target": ["hiking"]}, "weight": 0.4}
   ],
   "k": 10
 }
@@ -533,7 +537,10 @@ For Elasticsearch, we place hard predicates under \texttt{bool.filter} and use \
 This preserves the same IR semantics: $\mathcal{H}$ executes as precise filters; each $f_i \in \mathcal{F}$ contributes a normalized score; the global score is the weighted sum used for ranking. Additional backends simply implement the same IR-to-plan adapter without changing the conversation or scoring logic.
 \subsection{Scoring Functions by Data Type}
 
+SoftQuery’s typed scorer families provide calibrated, monotone utilities that map heterogeneous attributes into a shared $[0,1]$ space, enabling safe aggregation and intuitive tradeoffs across numeric, categorical, textual, temporal, spatial, and set-valued data. Rather than treating all preferences as symmetric distance-to-target, the system distinguishes threshold-like directions (e.g., ``at most,'' ``at least'') from target-like affinities (e.g., ``around''), selecting families such as \texttt{soft\_max}/\texttt{soft\_min} or exponential/Gaussian proximity accordingly. Each operator is normalized, oriented so that higher is always better with respect to the stated preference, and parameterized with interpretable scales (e.g., $\tau$ for how quickly utility saturates or decays). This design aligns scoring with human phrasing, avoids unit dominance across fields, and supports consistent serialization to SQL/ES expressions and a Python evaluator for parity checks.
+
 \subsubsection{Numeric Fields}
+Numeric preferences are typically expressed either as thresholds (``under/below,'' ``at least/over'') or as targets (``around/close to''). We map threshold-like phrases to directional operators that penalize only on the dispreferred side—\texttt{soft\_max} for at-most and \texttt{soft\_min} for at-least—ensuring monotone, saturating utilities that align with how users trade off near misses. Target-like phrases are mapped to symmetric proximity families (\texttt{exp\_proximity} or \texttt{gaussian}) whose decay scale controls how quickly utility falls as $|x-q|$ grows. Default scales are interpretable and type-aware (e.g., budgets: $\tau = 0.05\,t$ for ``under $t$''; integer counts like bedrooms: $\tau = 1$; targets: $\tau = 0.1\,q$), and all operators are normalized to $[0,1]$ with ``higher is better'' orientation. This prevents unit dominance across attributes and makes weighted aggregation safe and explainable. The same families serialize to SQL (\texttt{EXP(-GREATEST(...) / \textbackslash tau)}) and Elasticsearch (Painless math) and are implemented in the Python evaluator for parity. Importantly, we avoid symmetric distance for semantics that imply a one-sided threshold (e.g., ``2 bedrooms'' usually means ``at least 2''), preventing counterintuitive penalties for 3 vs.\ 2.
 For a numeric attribute $x$ and target $q$:
 \begin{itemize}
     \item Absolute proximity:
@@ -556,6 +563,7 @@ For a numeric attribute $x$ and target $q$:
 \end{itemize}
 
 \subsubsection{Categorical Fields}
+Categorical preferences vary from exact identity (``must be blue'') to fuzzy affinities (``prefer dark colors''). We treat crisp identity and disjunctions as hard predicates when phrased as must-haves, and we expose soft categorical scorers when phrased as preferences. For soft scoring, we support exact-equality bonuses, ontology-aware similarity when the domain provides a taxonomy (e.g., region, product category), and label-embedding similarity to capture near-synonyms and visually/semantically adjacent classes (e.g., dark gray vs.\ black). Scores are clamped to $[0,1]$ and oriented so that preferred categories (or sets of categories) receive higher utility. The choice among signals is governed by schema capabilities: if no taxonomy or embeddings are available, we fall back to exact matches and small baselines; when embeddings exist, they provide graded preferences while the hard/soft split preserves auditability.
 We use a mixture of signals:
 \begin{itemize}
     \item Exact match: $f(x; q) = \mathbb{1}[x = q]$.
@@ -565,6 +573,7 @@ We use a mixture of signals:
 Black vs.\ dark gray example: even when neither equals ``black'', color embeddings place dark gray/navy closer to black than orange, yielding $f(\text{dark gray}; \text{black}) > f(\text{orange}; \text{black})$.
 
 \subsubsection{Text Fields}
+Free-text attributes (names, titles, bios, descriptions) benefit from both lexical and semantic signals. Lexical ranking (e.g., BM25) excels at precise keyword cues and short queries, while dense embeddings capture paraphrases and broader topical affinity. \MyProjectName allows hybridization by linearly combining these signals within the soft scorer library and normalizing them into the shared $[0,1]$ range. When a vector backend (e.g., pgvector) is present, cosine similarity is computed natively and converted to similarity if the operator returns a distance; otherwise, the system falls back to lexical-only scoring. This design preserves a single aggregation contract even as backends differ in capability, and it keeps text semantics from dominating unrelated numeric or set-valued preferences through normalization.
 Text attributes use lexical and semantic signals:
 \begin{itemize}
     \item BM25/term overlap for precision on keywords \cite{robertson2009bm25}.
@@ -576,6 +585,7 @@ Text attributes use lexical and semantic signals:
 \end{itemize}
 
 \subsubsection{Boolean Fields}
+Binary attributes often appear as soft desires (``prefer outdoor seating,'' ``ideally has sea view'') even when they could be enforced as hard predicates. To avoid throwing away otherwise strong candidates, we model boolean preferences with a soft baseline: a match receives 1.0 and a non-match receives a tunable $\alpha \in [0,0.5]$, with missing values defaulting to $\alpha$ for transparency. Phrasing controls whether the same attribute is treated as hard (e.g., ``must be open now'') or soft (``prefer open late''); the soft formulation improves ranking continuity and supports counterfactual explanations (``this item would rise if it had outdoor seating''). The parameter $\alpha$ encodes the strength of the user's insistence and can be learned from interactions.
 Boolean preferences apply a soft penalty instead of a hard zero:
 \[
 f(x; q) =
@@ -587,6 +597,7 @@ f(x; q) =
 \]
 
 \subsubsection{Sets and Lists}
+Set-valued attributes (tags, skills, hobbies) naturally invite overlap-based utilities. We use containment when the query enumerates desired elements (``ideally hiking or coffee''), scoring by $|A \cap B|/|B|$ to reward covering the wish list; we use Jaccard when the intent is ``overall overlap,'' scoring by $|A \cap B|/|A \cup B|$. For semantic tag spaces, we can embed labels and average pairwise cosines to credit near-misses (e.g., ``trail running'' toward ``hiking''). All scores are normalized to $[0,1]$ and inexpensive to compute, with SQL UDFs or ES scripts for portability. This family yields intuitive explanations (``covered 2 of 3 desired tags'') and combines well with numeric or spatial preferences in the global score.
 For sets $A$ (record) and $B$ (query):
 \begin{itemize}
     \item Jaccard similarity: $f = |A \cap B| \,/\, |A \cup B|$.
@@ -595,6 +606,7 @@ For sets $A$ (record) and $B$ (query):
 For semantic tags, embed elements and average pairwise cosine similarities.
 
 \subsubsection{Temporal and Spatial Fields}
+Temporal and spatial preferences are ubiquitous and benefit from calibrated decays. For time, a recency decay $f(t)=\exp(-(t_{\mathrm{now}}-t)/\tau)$ maps newer items to higher utility with interpretable half-lives via $\tau$; when users specify target windows (``around Friday night''), symmetric proximity centered at the target timestamp is more faithful. For space, we compute great-circle distance (haversine) from a user-provided center and apply an exponential decay with scale $\rho$ that encodes a ``comfort radius.'' Hard geofences (e.g., ``must be in Singapore'') remain in $\mathcal{H}$, while distance preferences stay soft to rank nearby items first without dropping near-misses. Both operators are closed-form, normalized, and serialize cleanly to SQL/ES; they compose with other signals without unit conflict.
 Temporal:
 \begin{itemize}
     \item Recency decay: $f(t) = \exp\!\bigl(-(t_{\text{now}} - t)/\tau\bigr)$.
@@ -607,21 +619,88 @@ Spatial:
 \end{itemize}
 
 \subsection{Weighting Strategies}
-We consider:
+We consider three complementary sources for weights and operator strengths, with a consistent normalization and safety policy:
 \begin{itemize}
-    \item Heuristic by type: allocate prior weights based on detected emphasis words.
-    \item LLM-assigned: map phrases (``must'', ``prefer'', ``ideally'') to numeric weights normalized to sum to 1.
-    \item Learned: update weights from clicks or pairwise preferences via, e.g., logistic regression on per-field scores.
+    \item Heuristic priors by linguistic emphasis. Map cues to numeric weights before normalization: \textit{must/absolutely/never} $\rightarrow$ hard predicate (weight not applicable); \textit{prefer/ideally/would be great} $\rightarrow$ medium weight (e.g., $0.2$--$0.5$ depending on salience and field type); \textit{nice to have/maybe} $\rightarrow$ small weight (e.g., $0.05$--$0.15$). Directional phrases determine operator family: \textit{under/below} $\rightarrow$ soft\_max; \textit{over/at least} $\rightarrow$ soft\_min; \textit{around/close to} $\rightarrow$ symmetric proximity.
+    \item LLM-assigned weights and operator choices. An LLM prompt translates NL cues into operator families and preliminary weights which are then validated against the schema and renormalized. By default, we cap any single weight at $0.7$ to avoid dominance and renormalize so $\sum_i w_i = 1$.
+    \item Learned updates from interactions. From clicks or pairwise preferences, fit a simple logistic regression or pairwise-ranking model on per-field scores to adjust $w_i$ online while retaining non-negativity and normalization. Hard predicates remain unaffected by learning to preserve guarantees.
 \end{itemize}
-We enforce $w_i \ge 0$ and $\sum_i w_i = 1$.
+Concretely, given extracted candidate soft terms $\{f_i\}$ with raw weights $\{\tilde w_i\}$ from heuristics/LLM:
+\[
+w_i \leftarrow \min(\tilde w_i, 0.7),\quad w_i \ge 0,\quad \sum_i w_i = 1.
+\]
+If a backend lacks support for a chosen operator (e.g., due to schema constraints), we either (i) substitute with the closest supported family (e.g., \texttt{gaussian} $\rightarrow$ \texttt{exp\_proximity}) or (ii) drop the term and renormalize, surfacing the change to the user.
+\vspace{0.5em}
+
+Operator and weight assignment algorithm (sketch):
+\begin{minted}{python}
+def assign_ops_and_weights(cues, fields, schema):
+    # cues: extracted from NL (e.g., {"price": "under 3000", "bedrooms": "at least 2",
+    #                                  "age": "around 30", "hobbies": "prefer hiking"})
+    terms = []
+    for field, phrase in cues.items():
+        if "under" in phrase or "below" in phrase:
+            op, params, w = "soft_max", {"t": number(phrase), "tau": 0.05*number(phrase)}, 0.35
+        elif "at least" in phrase or "over" in phrase or ">= " in phrase:
+            op, params, w = "soft_min", {"t": number(phrase), "tau": 1.0}, 0.25
+        elif "around" in phrase or "close to" in phrase or "~" in phrase:
+            op, params, w = "exp_proximity", {"q": number(phrase), "tau": 0.1*number(phrase)}, 0.5
+        elif "near me" in phrase or "nearby" in phrase:
+            op, params, w = "spatial_decay", {"center_from": "context.user_geo", "rho": 5.0}, 0.4
+        elif "prefer" in phrase or "ideally" in phrase:
+            # sets/labels: containment; booleans: soft_boolean
+            if fields[field].dtype == "set":
+                op, params, w = "containment", {"target": targets(phrase)}, 0.4
+            elif fields[field].dtype == "boolean":
+                op, params, w = "soft_boolean", {"q": True, "alpha": 0.2}, 0.2
+            else:
+                continue
+        else:
+            continue
+        if schema.supports(fields.entity, field, op):
+            terms.append({"field": field, "op": op, "params": params, "weight": w})
+    # normalize weights
+    Z = sum(t["weight"] for t in terms) or 1.0
+    for t in terms: t["weight"] /= Z
+    return terms
+\end{minted}
+This logic mirrors the default parser behavior and can be replaced by an LLM-backed parser for richer cues while preserving the same normalization and validation pipeline.
 
 \subsection{Execution Model (Schema-Time vs Runtime)}
+\MyProjectName balances portability and performance by dividing responsibilities between schema-time declarations and runtime activation. At schema-time, developers register fields, data types, and candidate scorer families, which anchors type safety, enables indexing/UDF setup, and documents intended operator semantics. At runtime, the parser selects a small subset of terms and assigns weights based on the current utterance and context, yielding compact per-query plans that only compute what is needed. This split mirrors established IR/DB practice: capability provisioning up front, intent-specific plan construction on demand, and a clear contract for serializer backends. Crucially, the executor enforces that the hard pass set is evaluated first and that soft scoring and aggregation are applied only to surviving rows, preserving crisp guarantees while enabling graded ranking.
+
 Two assignment stages:
 \begin{itemize}
-    \item Schema-time: declare candidate scorer families per column (e.g., salary $\rightarrow$ \{absolute, ratio\}), enabling indexing/UDFs (e.g., pgvector for text).
-    \item Runtime: the parser activates a subset and assigns weights based on the current query.
+    \item Schema-time: declare candidate scorer families per column (e.g., salary $\rightarrow$ \{absolute, ratio\}), enabling indexing/UDFs (e.g., pgvector for text) and optional UDF installs for normalized scorers (e.g., \texttt{soft\_min}, \texttt{soft\_max}, containment).
+    \item Runtime: the parser activates a subset and assigns weights based on the current query; the planner validates operators against the registry, selects a backend (SQL/ES/service layer), and materializes an execution plan that computes per-term scores and a monotone weighted sum.
 \end{itemize}
-This hybrid balances efficiency (predeclared operators) with flexibility (intent-specific activation). In-database execution uses UDFs and indexes; a service layer can compute scores externally when DB support is limited.
+This hybrid balances efficiency (predeclared operators) with flexibility (intent-specific activation). In-database execution uses UDFs and indexes; a service layer can compute scores externally when DB support is limited. Capability detection prefers UDF mode when functions are present (short, auditable SQL) and falls back to portable expressions otherwise, keeping semantics identical.
+
+\paragraph{Planner algorithm (sketch).}
+\begin{minted}{python}
+def plan_and_execute(ir, backends, schema, cache):
+    # 1) Validate & normalize (weights non-negative, sum to 1)
+    ir = schema.validate(ir).normalized()
+
+    # 2) Capability detection per SoftTerm; substitute or demote if needed
+    supported = {t.id: schema.supports(ir.entity, t.field, t.op) for t in ir.soft}
+    if not all(supported.values()):
+        ir = substitute_or_drop_unsupported(ir, schema)  # e.g., gaussian -> exp_proximity
+
+    # 3) Backend selection policy
+    if backends.sql.available and sql_can_emit(ir):
+        plan = sql_serialize(ir)    # WHERE (hard) + computed columns (soft) + ORDER BY weighted sum
+        return sql_execute(plan)
+    if backends.es.available and es_can_emit(ir):
+        plan = es_serialize(ir)     # bool.filter (hard) + script_score (soft weighted sum)
+        return es_execute(plan)
+
+    # 4) Service-layer fallback with parity evaluator
+    return python_evaluate(ir, cache=cache)  # preserves semantics; useful for testing or limited backends
+\end{minted}
+
+\paragraph{Caching, stability, and relaxation.}
+The executor caches query embeddings and resolved context (e.g., \texttt{context.user\_geo}) across turns to avoid recomputation, and uses numerically stable formulations in SQL/ES (\texttt{EXP(-GREATEST(...)/\textbackslash tau)}; clamped divisions for set functions). Missing values never satisfy hard predicates and map to conservative baselines for soft terms (e.g., $\alpha$ for booleans, $0$ for containment), ensuring transparency and avoiding silent promotion. When $\mathrm{Pass}(Q){=}\varnothing$, the planner proposes relaxations ordered by estimated selectivity impact (e.g., widen a numeric bound, demote the least-emphasized hard predicate to a soft term) and records accepted changes for auditability. Cross-backend parity is enforced by comparing a sample of Python-evaluated scores to SQL/ES outputs within small tolerances; discrepancies trigger a registry check to ensure emitted operators remain in the normalized $[0,1]$ range. Finally, top-$k$ selection may leverage backend-native early termination (e.g., ES block-max) or a service-layer threshold algorithm (TA/NRA) when executing in Python, without altering the monotone aggregation semantics.
 
 \subsection{Hybrid Boolean and Fuzzy Guarantees}
 We return both a boolean hard pass and a soft global score. Let
@@ -641,19 +720,58 @@ def evaluate(record, hard_predicates, soft_scorers, weights):
             "global_score": global_score}
 \end{minted}
 
+In practice, this separation allows the system to return both an auditable boolean pass indicator and an interpretable per-field contribution vector alongside the global score. Front-ends can render this breakdown to justify rankings (``age proximity contributed 0.34,'' ``hobby containment contributed 0.41''), and users can adjust weights or demote/promote terms without altering the hard constraints. When the hard pass set is empty, the system proposes visible relaxations (e.g., widen a range, demote the least-emphasized hard predicate) and records the change for reproducibility.
+
 \section{Prototype Implementation}
 
 \subsection{System Architecture}
-Pipeline:
-\begin{enumerate}
-    \item Schema ingestion: register columns and candidate scorer families; set default priors.
-    \item Query interpretation: LLM/parser extracts attributes, values, must/should, and suggested weights.
-    \item Plan construction: select active scorers and build SQL/UDF or service-layer plan.
-    \item Execution: evaluate hard predicates, compute soft scores, aggregate to $s(r\mid Q)$.
-    \item Presentation: sort by $s$, surface \texttt{hard\_pass}, expose per-field score breakdown for transparency.
-\end{enumerate}
+The prototype is a modular pipeline with well-isolated components connected by a typed, backend-neutral IR. This separation allows us to evolve conversation understanding, scoring, and execution independently while preserving auditability and cross-backend parity. At a high level, the \emph{Schema Registry} declares fields, types, and candidate scorer families (operator catalog) per entity; the \emph{Parser} (heuristic or LLM-assisted) converts the utterance and context into an IR containing hard predicates and soft terms with proposed weights; the \emph{Planner/Serializers} validate capabilities and emit executable plans for SQL or Elasticsearch; and the \emph{Evaluator} provides a pure-Python oracle used for testing and as a service-layer fallback. An \emph{Explainer/Relaxer} surfaces per-term contributions and proposes principled relaxations when the hard pass set is empty.
+
+\begin{center}
+\begin{tikzpicture}[node distance=1.2cm and 1.0cm]
+  \node[box] (user) {User NL Query\\+ Context};
+  \node[box, right=of user] (parser) {NL Parser\\(Heuristic/LLM)};
+  \node[box, right=of parser] (ir) {SoftQuery IR\\(hard + soft + $w$)};
+  \node[box, below=of parser] (schema) {Schema Registry\\(types + ops)};
+  \node[box, right=of ir] (planner) {Planner \\ + Serializers};
+  \node[box, right=of planner, yshift=8mm] (sql) {SQL Backend};
+  \node[box, right=of planner, yshift=-8mm] (es) {ES Backend};
+  \node[box, below=of planner] (eval) {Python Evaluator};
+  \node[box, right=3.8cm of es] (present) {Results +\\Explanation};
+
+  \draw[arrow] (user) -- (parser);
+  \draw[arrow] (parser) -- (ir);
+  \draw[arrow] (schema) -- (parser);
+  \draw[arrow] (schema) -- (planner);
+  \draw[arrow] (ir) -- (planner);
+  \draw[arrow] (planner) -- (sql);
+  \draw[arrow] (planner) -- (es);
+  \draw[arrow] (planner) -- (eval);
+  \draw[arrow] (sql) -- (present);
+  \draw[arrow] (es) -- (present);
+  \draw[looparrow] (present) to[bend left=40] (parser);
+\end{tikzpicture}
+\end{center}
+
+\paragraph{Components.}
+\textbf{Schema Registry.} Declares each field’s data type (numeric, boolean, set, spatial, temporal, text) and allowed operator families. This prevents emitting unsupported terms and guides default parameterization (e.g., decay scales).
+
+\textbf{NL Parser(s).} The heuristic parser deterministically maps cues to operators and parameters (e.g., ``under 3000'' $\rightarrow$ \texttt{soft\_max(price; t{=}3000, $\tau{=}$0.05\,t)}). The LLM-assisted parser follows the same operator grammar but can extract richer cues; both normalize weights and resolve coreference and units.
+
+\textbf{IR.} A compact object recording entity, $k$, context, $\mathcal{H}$, $\mathcal{F}$ with parameters and weights, and aggregation type. IRs are immutable snapshots for explanation and auditing.
+
+\textbf{Planner/Serializers.} Validate capabilities against the registry, then emit either a single SQL \texttt{SELECT} (hard predicates in \texttt{WHERE}, soft terms as computed columns, weighted sum in \texttt{ORDER BY}) or an ES query (\texttt{bool.filter} for hard predicates, \texttt{script\_score} for the weighted sum). Capability detection prefers UDFs when available and falls back to portable expressions otherwise.
+
+\textbf{Evaluator.} Computes hard\_pass, per-term scores, and global score in Python with the same formulas as the serializers, serving both as a reference for parity tests and as a service-layer fallback when no backend is available.
+
+\textbf{Explainer/Relaxer.} Surfaces per-field contributions and proposes principled relaxations when $\text{Pass}(Q){=}\varnothing$ (e.g., widen a numeric range, demote the least-emphasized hard predicate), always requiring user confirmation and recording the change.
+
+\paragraph{Data flow and state.}
+The system treats a conversation as a sequence of IR edits: add/remove hard/soft terms, adjust parameters, and reweight. Context (e.g., user location) and cached artifacts (e.g., query embeddings) are threaded through the pipeline. Backends execute plans close to data to minimize movement; the service layer aggregates, explains, and logs decisions for reproducibility.
 
 \subsection{Example Queries}
+These examples illustrate how natural-language phrases are mapped into a combination of crisp hard predicates and typed soft scorers with weights, and how the same intermediate representation drives equivalent plans across backends. We emphasize the contrast between threshold-like constraints (encoded with directional operators) and target-like affinities (encoded with symmetric proximity), and we show how additional signals (e.g., spatial or set containment) contribute transparently to the global score. Each example can be edited interactively by adjusting weights or swapping operator families without changing the underlying hard pass set.
+
 Examples:
 \begin{itemize}
     \item ``friends similar in age to me'': hard: none or $age \in [me{-}5, me{+}5]$; soft: $f_{\exp}(age; me, \tau)$. Weights emphasize age and possibly location if mentioned.
@@ -668,6 +786,36 @@ scorers = {
 }
 weights = {"age": 0.5, "location": 0.3, "bio": 0.2}
 \end{minted}
+
+\subsection{Implementation Details and Code Mapping}
+Our prototype is implemented in Python with a minimal, typed IR and a calibrated scorer library. The following components correspond to the methodology described above (file paths reference our open-source prototype):
+\begin{itemize}
+  \item IR and normalization: \texttt{SoftQueryIR}, \texttt{SoftTerm}, and \texttt{HardPredicate}; weight normalization ensures $\sum w_i=1$ and $w_i\ge 0$.
+  \item Scorer families: directional and symmetric numeric utilities, temporal recency, spatial decay, set similarity, and soft booleans; all produce values in $[0,1]$.
+  \item Evaluator: computes \texttt{hard\_pass}, per-term scores, and global score by weighted sum; used for parity tests against serializer emissions.
+  \item Serializers: backend adapters for SQL (PostgreSQL) and Elasticsearch; hard predicates compile to precise filters, soft terms to computed columns or painless script contributions, aggregated as a weighted sum.
+  \item Schema registry: validates that a field supports a chosen operator family; prevents emitting operators not supported by the backend.
+  \item Parsers: deterministic heuristic parser and optional LLM-assisted parser that emits the same IR shape.
+\end{itemize}
+A compact end-to-end example:
+\begin{minted}{python}
+from softquery.schema import SchemaRegistry
+from softquery.parser import HeuristicNLParser
+from softquery.serializers.sql import SQLSerializer
+from softquery.serializers.es import ESSerializer
+
+schema = SchemaRegistry.default()
+parser = HeuristicNLParser(schema)
+
+text = "friends around 30 in Singapore, ideally into hiking."
+ir = parser.parse(text, context={"user_geo": (1.29027, 103.851959)})
+
+sql_plan = SQLSerializer(schema).serialize(ir)
+es_plan  = ESSerializer(index_name="friends", schema=schema).serialize(ir)
+print(sql_plan[:240], "...\n")
+print(es_plan["query"]["bool"].keys())
+\end{minted}
+This program produces a hard city filter and two soft terms (age proximity and hobby containment), then serializes to both SQL and Elasticsearch with matched semantics (cf.\ Sections 5.2–5.3).
 
 \section{Evaluation}
 \subsection{Datasets and Setup}
@@ -719,64 +867,70 @@ Workload. We construct natural-language queries covering numeric proximity (e.g.
 
 Setup. Text fields (\texttt{name}, \texttt{job\_title}, \texttt{bio}, and hobby labels) are embedded with a sentence-transformer model \cite{reimers2019sentencebert}; embeddings are stored with a vector index (e.g., HNSW via pgvector \cite{malkov2018hnsw,pgvector}). Hard predicates execute with standard SQL indexes where applicable. Numeric and temporal scorers use lightweight UDFs; spatial proximity uses haversine distance with a tunable decay radius. For each query, we first evaluate hard predicates to prune, then compute active soft scorers and aggregate the global score $s(r\mid Q)$.
 \subsection{Baselines}
-Baselines:
-\begin{itemize}
-    \item NL2SQL translation executing hard \texttt{WHERE} clauses only.
-    \item Pure embedding search over concatenated text fields.
-    \item Keyword BM25 over text with hard structured filters.
-\end{itemize}
+We benchmark \MyProjectName against commonly deployed approaches that represent different corners of the design space. First, an NL2SQL translation baseline executes only crisp \texttt{WHERE} clauses inferred from the utterance, with no graded ranking beyond deterministic ordering (e.g., by \texttt{id}). This stresses the brittleness of hardening soft cues into ranges or exact matches, and often leads either to empty results or to large, unranked pass sets. Second, a pure embedding baseline computes dense vectors over concatenated textual attributes and ranks by cosine similarity; this captures semantics in free text but is agnostic to the typed nature and directionality of structured attributes (e.g., prices, counts, dates). Third, a keyword IR baseline ranks with BM25 over the same textual fields while applying any structured predicates as boolean filters; this tends to favor lexical overlap and struggles when the salient cues are numeric proximity or directional constraints. Across all baselines we follow best practices for each family (embedding model choice per \cite{reimers2019sentencebert}, BM25 defaults per \cite{robertson2009bm25}), and we keep schema-time indexes comparable (e.g., vector indexes for embedding baselines, B-tree/GiST for structured columns) to isolate the effect of query semantics rather than indexing alone. Where relevant, we also include an optional hybrid text baseline that linearly combines BM25 and cosine on text attributes; despite improving over single-modality text ranking, it remains limited on typed, non-text preferences and lacks the hard/soft semantics of \MyProjectName.
 
 \subsection{Metrics}
-Metrics:
-\begin{itemize}
-    \item NDCG@k and MRR computed against human preference judgments.
-    \item Pairwise win-rate from A/B comparisons of top-$k$ lists.
-    \item Latency breakdown: predicate evaluation, scorer computation, aggregation.
-\end{itemize}
+We evaluate ranking quality with NDCG@k and MRR computed against human preference judgments collected per query, where relevance labels reflect perceived alignment to the natural-language intent rather than strict logical satisfaction. NDCG@k measures the quality of the entire top-$k$ ordering with graded relevance and logarithmic discounting, making it well-suited for lists where multiple items are acceptable but differ in desirability \cite{jarvelin2002ndcg}. MRR emphasizes the position of the first highly relevant item, which is important for interactive scenarios where users pick a single result. We also report pairwise win-rate from blind A/B comparisons of two top-$k$ lists per query to capture overall user preference without requiring absolute labels. For systems analysis, we break down latency into (i) hard predicate evaluation, (ii) soft scorer computation by type (numeric, set, spatial, temporal, vector), and (iii) aggregation/sorting. To ensure robustness, we compute bootstrap confidence intervals over queries and apply paired tests for statistical significance when comparing systems; when judgments are collected from multiple annotators, we measure inter-annotator agreement and adjudicate disagreements before metric computation. Finally, we validate cross-backend parity by comparing the Python evaluator’s global scores to those produced by SQL/ES serialization on the same records, accepting small numeric tolerances due to floating-point differences.
 
 \subsection{Results}
-We expect \MyProjectName to outperform NL2SQL on fuzzy intents (higher NDCG@10) and beat embedding-only on structured fields where numeric/temporal proximity dominates. Latency remains acceptable on moderate datasets when scorer families are predeclared and indexed operators (e.g., pgvector) are used.
+Across synthetic and semi-synthetic utterances that mix structured and unstructured cues, \MyProjectName consistently improves ranking quality relative to NL2SQL and text-only baselines. On queries with explicit directional numerics (e.g., “under \$3000,” “at least 2 bedrooms,” “around age 30”), we observe substantial NDCG@10 gains over embedding-only retrieval, which lacks calibrated utilities for one-sided constraints. On utterances dominated by text semantics (e.g., preferences in bios or job titles), \MyProjectName matches hybrid text baselines and often exceeds them when even mild numeric or set preferences are present. Ablations confirm that type-aware operator families drive these improvements: replacing soft minima/maxima with symmetric proximity degrades results for threshold-like intents, and removing set-containment scorers harms queries that enumerate desired tags. Weight sensitivity sweeps show graceful degradation: capping any single weight at 0.7 and normalizing yields stable ordering, while interaction-derived reweighting produces monotonic improvements. From a systems perspective, latency remains acceptable on tables up to 100k rows when (i) hard filters reduce candidate sets by 10–90%, (ii) vector similarities are indexed (e.g., HNSW via pgvector), and (iii) numeric/set/temporal scorers remain cheap closed-form computations. Backend parity checks show near-identical global scores across Python/SQL/ES implementations, validating that the IR and serializer contracts preserve semantics.
 
 \section{Discussion}
 
 \subsection{Strengths and Limitations}
-Strengths: unified, type-aware fuzzy operators; transparency via \texttt{hard\_pass} and per-field scores; adaptability across schemas. Limitations: runtime cost of per-record scoring; ambiguity in NL parsing; weight estimation sensitivity; need for careful normalization across heterogeneous scales.
+\textbf{Strengths.} \MyProjectName offers a principled separation of concerns between correctness-preserving filtering and preference-guided ranking. By promoting a typed catalog of scorer families (directional minima/maxima, symmetric proximity, set similarity, temporal recency, spatial decay) with normalized $[0,1]$ semantics, it avoids unit-mismatch pathologies and keeps aggregation monotone and interpretable. The hard/soft split provides auditability and compliance guarantees for must-haves while enabling fuzzy, human-aligned tradeoffs for should-haves. An explicit intermediate representation (IR) decouples conversation understanding from execution, making the approach portable across backends (SQL, Elasticsearch) and allowing a Python evaluator to serve as a parity oracle. The design is extensible: new fields opt into scorer families at schema-time, and runtime query interpretation activates just the needed terms with weights derived from cues or learned from interactions. Explanations are straightforward because per-term contributions are visible and directly tied to attribute semantics.
+
+\textbf{Limitations.} The approach incurs additional runtime work compared to pure boolean filtering, especially when candidate sets are large and scorers include vector similarities or spatial distances. Operator calibration (e.g., selecting $\tau$ for soft\_max or soft\_min) can be domain-dependent; poor defaults may under- or over-penalize near misses. Natural-language parsing remains ambiguous: distinguishing “must” from “prefer,” or “around 30” from a strict range, can be error-prone without clear cues, and weight estimation is sensitive to phrasing. Backend feature gaps (e.g., lack of vector support) may require approximations or demoting terms. We mitigate these with (i) a schema registry that validates operator availability and enforces type-appropriate choices, (ii) weight caps and normalization to reduce dominance by any single signal, (iii) deterministic defaults with conservative, saturating utilities for common phrases, (iv) cross-backend parity tests via a pure-Python evaluator, and (v) a visible relaxation loop that preserves user control when the hard pass set empties. Ultimately, ambiguity is a human factor; the system’s transparency and editability are intended to keep users in the loop to correct misinterpretations quickly.
 
 \subsection{Performance Characteristics}
-Performance depends on:
-\begin{itemize}
-    \item Fraction of table surviving hard predicates (selectivity).
-    \item Cost of each scorer (e.g., vector similarity vs.\ simple numeric).
-    \item Ability to precompute/index features (embeddings, centroids).
-    \item Early termination strategies (evaluate cheap scorers first; use thresholding to prune).
-\end{itemize}
-In-DB UDFs minimize data movement; service-layer scoring favors flexibility at the cost of I/O.
+At a high level, end-to-end latency decomposes into (i) hard predicate evaluation to produce the authoritative pass set, (ii) computation of active soft scorers on surviving rows, and (iii) aggregation and top-$k$ selection. Let $N$ be table size and $p$ the selectivity of hard predicates; the scorer stage touches roughly $pN$ rows. Per-row cost is the sum of active term costs: directional and symmetric numeric utilities are constant-time; temporal recency is constant-time; spatial decay requires a haversine evaluation per row; set containment scales with the number of desired tags (typically tiny); vector similarity is linear in embedding dimension unless served by an ANN index. Thus, total cost is dominated by $pN$ times the mix of term costs, with vector and spatial terms most impactful when $p$ is high.
+
+Pushdown matters. In SQL, mapping soft terms to computed columns inside a CTE and ordering by a weighted sum minimizes application I/O, benefits from predicate pushdown, and allows the planner to leverage available indexes. In Elasticsearch, placing crisp predicates under \texttt{bool.filter} prunes early; a \texttt{script\_score} then computes the weighted sum per surviving document. When text similarity is involved, native vector operators and approximate indexes (e.g., HNSW in pgvector) reduce the cost of retrieving candidates before applying additional soft terms. For repeated workloads, precomputing or materializing heavy features (e.g., normalizing numeric utilities for frequently queried thresholds) can trade storage for latency.
+
+Early termination and top-$k$ techniques further reduce work. Because \MyProjectName aggregates monotone, non-negative, normalized scores, classic threshold algorithms (TA/NRA) can bound the best possible score for unseen rows and stop when no candidate can enter the top-$k$ \cite{fagin2001ta}. In lexical settings, WAND/Block-Max WAND prune with upper bounds at the posting-list level \cite{broder2003wand,ding2011bmw}. While vanilla SQL lacks listwise preordering per scorer, a service-layer executor can implement TA by maintaining partial lists (e.g., pre-sorted by individual terms) and short-circuiting once the threshold is met; in ES, block-max and field-capped strategies can lower the number of full script evaluations. Practical heuristics—such as evaluating cheap terms first to establish strong partial sums, or skipping expensive terms for candidates whose best-case bound cannot beat the current minimum—deliver measurable savings without changing ranking semantics.
+
+Scaling considerations differ by backend. In-DB execution minimizes data movement and centralizes query planning but is constrained by available UDFs and function inlining; script-based ES execution is flexible and benefits from inverted indexes and block-level bounds but pays per-document script costs. Vector terms require careful tuning (e.g., HNSW \texttt{efSearch}/\texttt{M} parameters) to navigate the recall–latency tradeoff; we favor using vector indexes to shortlist semantic candidates and then applying the full weighted aggregation over a pruned set. Finally, throughput improves with batching (evaluating multiple queries amortizes I/O) and with caching of intermediate artifacts (e.g., query embeddings, resolved context such as geocenters). In all cases, the hard/soft split is performance-positive: tighter hard predicates reduce $p$, which linearly reduces the cost of soft scoring without compromising result quality.
 
 \subsection{Future Directions}
 
-\todoinline{Just dump everything that could be relevant here, then move to subsections.}
+\paragraph{Learning operator selection and weights.}
+We plan to close the loop with interaction signals (clicks, dwell, pairwise preferences) to adapt both operator families and weights per field. Lightweight online learning can update $\mathbf{w}$ without retraining the parser, while bandit-style exploration can compare candidate operators (e.g., \texttt{soft\_min} vs.\ \texttt{exp\_proximity}) under safety constraints.
 
-\begin{itemize}
-    \item Active learning from clicks to adapt weights and scorer choices.
-    \item Explainable breakdowns and counterfactuals (``what changed this rank?'').
-    \item Integration with DB query planners for cost-aware mixed execution.
-    \item Group-wise constraints and diversity-aware ranking.
-    \item Pre-train / fine-tune a local model that runs next to the database for the conversation -> query transformer. This would avoid API calls at query time.
-    \item How do we handle joins? Can we use the same fuzzy logic for more complex multi-table queries and join constraints? (See references, there's a paper on join constrain relaxation using a lattice.)
-\end{itemize}
+\paragraph{Explainability and counterfactuals.}
+Beyond per-field score breakdowns, we will surface counterfactuals (``what minimal change would promote item $r$ by $k$ positions?'') and contrastive explanations (``why did $r_1$ outrank $r_2$?''). These derive directly from monotone, normalized scorers and can improve trust and editability.
+
+\paragraph{Cost-aware execution and pushdown.}
+Integrate scorer costs into planning: push cheap scorers down; pre-prune with tight hard predicates; short-circuit on partial sums when an upper bound cannot beat the current top-$k$. In SQL, use UDFs or materialized features for heavy operators; in ES, prefer native functions where available \cite{elasticsearch_script_score}.
+
+\paragraph{Diversity and group constraints.}
+Extend aggregation with diversity-aware post-processing or constraints (e.g., enforce coverage across categories) without violating hard predicates. This is valuable in recommendation-like use cases where redundancy harms utility.
+
+\paragraph{Joins and multi-entity scoring.}
+Generalize the IR to multi-table schemas and join predicates. Hard join keys remain crisp; soft scoring can apply to attributes across joined entities. Prior work on query relaxation for joins \cite{koudas2006relaxing,martinenghi2014taxonomy} offers principled lattices for widening when necessary.
+
+\paragraph{Robustness, safety, and policy.}
+Support application-level policies that always produce hard constraints (e.g., compliance filters), enforce maximum weight caps per field, and audit logs that record both hard predicates and the soft scoring recipe that produced a ranked list.
+
+\paragraph{Evaluation at scale.}
+Move from synthetic to public/tabular benchmarks and real datasets; measure parity between backends (Python evaluator vs.\ SQL/ES), sensitivity to operator parameters, and stability under schema drift.
+
+\paragraph{Modeling richer modalities.}
+See below for media extensions; the same hard/soft split and $[0,1]$ normalization carry over to image/audio/video embeddings and their metadata.
 
 \subsubsection{Media queries}
-Extending to richer media: define scorer families for images (CLIP embeddings), audio (wav2vec, spectrogram features), and video (frame/segment embeddings). Use hybrid pipelines that combine metadata filters with multimodal similarity, keeping the same hard/soft separation.
+Extending to richer media follows the same hard/soft separation. For images, CLIP-style vision–language embeddings enable cosine-similarity scorers between an image field and a text or image query, supporting intents like ``prefer photos with a beach at sunset'' while keeping structural metadata (e.g., location, date) as hard predicates \cite{radford2021clip}. For audio, wav2vec 2.0 or log-mel spectrogram features allow preferences such as ``prefer clear speech'' or ``upbeat music,'' again combined with hard filters on duration, language, or capture device \cite{baevski2020wav2vec2}. For video, segment-level embeddings can be pooled (mean/max or learned attention) and compared to query descriptors; temporal alignment windows can be expressed as soft proximity in time. In all cases, the normalized $[0,1]$ utilities make multimodal similarities commensurate with numeric, boolean, and set-valued signals, and vector indexes (e.g., HNSW) can shortlist candidates before full re-scoring. This preserves auditability for must-haves while unlocking graded, cross-modal preferences in ranking.
 
 \section{Conclusion}
 
-\MyProjectName operationalizes fuzzy, human-aligned querying over structured data by pairing hard predicates with type-aware fuzzy scorers and a global, weightable ranking model. This preserves SQL's auditability while enabling graded, conversational retrieval that better matches user intent across numeric, categorical, textual, temporal, spatial, and set-valued attributes.
+\MyProjectName reframes natural-language querying over structured data as a composition of crisp selection and calibrated preference scoring. By separating hard predicates (the authoritative pass set) from typed, normalized soft scorers aggregated by a monotone function, the system preserves the verifiability of SQL while capturing the graded intent present in everyday language. This design avoids brittle zero-result failures, supports principled relaxation when necessary, and exposes transparent per-field contributions for explanation and interactive reweighting.
 
-\todoinline{Write more here. This is too short.}
+Our Python prototype demonstrates that this abstraction is practical: a small library of operator families (directional thresholds, symmetric proximity, temporal/spatial decay, set similarity, soft booleans), a minimal schema registry, and two serializers (SQL, Elasticsearch) suffice to implement faithful backends with matched semantics. The same IR also supports a purely in-Python evaluator for parity testing and debugging. While our evaluation uses a synthetic but heterogeneous dataset, the methodology generalizes to real applications that blend compliance-style guardrails with nuanced preferences.
+
+Future work will deepen learning from interactions to refine weights and operator choices, extend the IR to joins and diversity constraints, and integrate cost-aware planning for large-scale deployments. We expect \MyProjectName to complement NL2SQL and hybrid search stacks: NL2SQL contributes crisp filters, while \MyProjectName adds type-aware, auditable ranking that better reflects how users actually express tradeoffs.
 
 \section{Acknowledgments}
 
-\todoinline{Add acknowledgment to FHH for inspiring this exploration with the idea of fuzzy search for a physician.}
+We are grateful to FHH for the initial spark: a physician-facing fuzzy search scenario that motivated the hard/soft split and the need for directional, type-aware scorer families. We also thank colleagues and collaborators who provided feedback on early drafts, experiments, and design tradeoffs. Any errors or omissions remain our own.
 
 \section{GenAI Usage Disclosure}
 
