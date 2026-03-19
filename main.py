@@ -1,14 +1,12 @@
 from __future__ import annotations
 
 import json
-import os
 import time
 from typing import Any, Dict, List
 
 from softquery import (
     ESSerializer,
-    HeuristicNLParser,
-    LLMAssistedParser,
+    NLParser,
     SQLSerializer,
     SchemaRegistry,
     SoftQueryIR,
@@ -30,14 +28,7 @@ def demo_input() -> tuple[str, Dict[str, Any]]:
 
 
 def build_ir(text: str, context: Dict[str, Any], schema: SchemaRegistry) -> SoftQueryIR:
-    use_llm = os.getenv("SOFTQUERY_USE_LLM", "").lower() in {"1", "true", "yes"}
-    if use_llm:
-        try:
-            return LLMAssistedParser(schema).parse(text, context)
-        except Exception:
-            # graceful fallback
-            return HeuristicNLParser(schema).parse(text, context)
-    return HeuristicNLParser(schema).parse(text, context)
+    return NLParser(schema).parse(text, context)
 
 
 def example_records() -> List[Dict[str, Any]]:

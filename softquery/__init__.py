@@ -6,7 +6,7 @@ from .evaluator import evaluate, evaluate_batch
 from .schema import SchemaRegistry
 from .serializers.sql import SQLSerializer
 from .serializers.es import ESSerializer
-from .parser import HeuristicNLParser, LLMAssistedParser
+from .parser import NLParser
 
 __all__ = [
     "Aggregation",
@@ -17,8 +17,7 @@ __all__ = [
     "SchemaRegistry",
     "SQLSerializer",
     "ESSerializer",
-    "HeuristicNLParser",
-    "LLMAssistedParser",
+    "NLParser",
     "evaluate",
     "evaluate_batch",
 ]

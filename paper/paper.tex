@@ -49,9 +49,9 @@
 \title{\MyTitle}
 \author{
   \href{https://orcid.org/0009-0001-0153-5117}{\IfFileExists{orcid.pdf}{\includegraphics[scale=0.06]{orcid.pdf}}{}\hspace{1mm}JJ Geewax}\\
-  Meta Platforms, Inc\\
+  Google DeepMind\\
   Singapore\\
-  \texttt{jgeewax@meta.com}
+  \texttt{jjg@google.com}
   % \and
   % \href{https://orcid.org/0000-0000-0000-0000}{\IfFileExists{orcid.pdf}{\includegraphics[scale=0.06]{orcid.pdf}}{}\hspace{1mm}Jacky Jiang}\\
   % Meta Platforms, Inc\\
@@ -756,7 +756,7 @@ The prototype is a modular pipeline with well-isolated components connected by a
 \paragraph{Components.}
 \textbf{Schema Registry.} Declares each field’s data type (numeric, boolean, set, spatial, temporal, text) and allowed operator families. This prevents emitting unsupported terms and guides default parameterization (e.g., decay scales).
 
-\textbf{NL Parser(s).} The heuristic parser deterministically maps cues to operators and parameters (e.g., ``under 3000'' $\rightarrow$ \texttt{soft\_max(price; t{=}3000, $\tau{=}$0.05\,t)}). The LLM-assisted parser follows the same operator grammar but can extract richer cues; both normalize weights and resolve coreference and units.
+\textbf{NL Parser.} The parser receives the schema (fields, data types, supported operator families) and the user's utterance, and uses an LLM to interpret intent and produce a structured IR. The LLM selects operator families, assigns parameters and weights, and distinguishes hard requirements from soft preferences. The resulting IR is validated against the schema registry and weights are normalized. This approach generalizes across domains and phrasings without brittle keyword matching.
 
 \textbf{IR.} A compact object recording entity, $k$, context, $\mathcal{H}$, $\mathcal{F}$ with parameters and weights, and aggregation type. IRs are immutable snapshots for explanation and auditing.
 
@@ -795,17 +795,17 @@ Our prototype is implemented in Python with a minimal, typed IR and a calibrated
   \item Evaluator: computes \texttt{hard\_pass}, per-term scores, and global score by weighted sum; used for parity tests against serializer emissions.
   \item Serializers: backend adapters for SQL (PostgreSQL) and Elasticsearch; hard predicates compile to precise filters, soft terms to computed columns or painless script contributions, aggregated as a weighted sum.
   \item Schema registry: validates that a field supports a chosen operator family; prevents emitting operators not supported by the backend.
-  \item Parsers: deterministic heuristic parser and optional LLM-assisted parser that emits the same IR shape.
+  \item Parser: LLM-based parser that receives the schema and utterance, interprets intent, and emits a validated IR.
 \end{itemize}
 A compact end-to-end example:
 \begin{minted}{python}
 from softquery.schema import SchemaRegistry
-from softquery.parser import HeuristicNLParser
+from softquery.parser import NLParser
 from softquery.serializers.sql import SQLSerializer
 from softquery.serializers.es import ESSerializer
 
 schema = SchemaRegistry.default()
-parser = HeuristicNLParser(schema)
+parser = NLParser(schema)
 
 text = "friends around 30 in Singapore, ideally into hiking."
 ir = parser.parse(text, context={"user_geo": (1.29027, 103.851959)})

@@ -10,13 +10,13 @@ def _ctx_get(context: dict[str, Any], path: str) -> Any:
     # path like "context.user_geo" or "context.now"
     if not path.startswith("context."):
         return path
-    cur: Any = context
+    current_context: Any = context
     for key in path.split(".")[1:]:
-        if isinstance(cur, dict) and key in cur:
-            cur = cur[key]
+        if isinstance(current_context, dict) and key in current_context:
+            current_context = current_context[key]
         else:
             return None
-    return cur
+    return current_context
 
 
 def _resolve_params(

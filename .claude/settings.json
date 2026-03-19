@@ -1,0 +1,8 @@
+{
+  "permissions": {
+    "allow": [
+      "Read(//Users/jgeewax/Projects/softquery/**)",
+      "Bash"
+    ]
+  }
+}
